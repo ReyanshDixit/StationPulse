@@ -28,3 +28,7 @@ Baseline `1921bee02b2223de1d96c9649962c450a1701db0`, synced through owner-merged
 ## Remaining scope
 
 No actual auth, distributed rate limit or durable idempotency; local processes share a loopback quota. Live provider behavior, complete storage failure, native physical phone/device and full assistive-technology audit remain unverified. Rotation is runtime-local; use explicit path to resume a retained generation after restart. Recovery remains synthetic, not real electrical guidance. Later simulation packaging, full demo script/docs and final release gate remain downstream. Stop before the next milestone.
+
+## Post-merge convergence check
+
+The initial local merge exposed one flaky client-side `ECONNRESET` in the declared oversized request test: the test eagerly wrote an already-rejected 1 MiB+1 body while the HTTP server was sending its early JSON rejection and closing the connection. No runtime behavior changed. Two HTTP test fixtures now flush the invalid/prohibited headers and wait for the actual response; the exact 1 MiB successful POST and actual 1 MiB+1 chunked POST rejection are still exercised with full payloads. Independent verifier and critic reapproved the test-only diff (each three focused rounds, 54/54 passes; verifier also 135/135 full suite). Ten further complete runs passed 135/135 each, 1,350 test executions, and simulation still validated 40 events/four histories. No assertions skipped, no limits changed.

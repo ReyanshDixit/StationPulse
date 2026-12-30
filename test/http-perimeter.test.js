@@ -13,7 +13,7 @@ import { seedDatabase } from '../src/db/seed.js';
 
 const RESET_BODY = { actor_role: 'ops', confirmation: 'CREATE_NEW_SIMULATION' };
 
-function request(port, target, { method = 'GET', headers = {}, body } = {}) {
+function request(port, target, { method = 'GET', headers = {}, body, headersOnly = false } = {}) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body));
     const req = http.request({
@@ -28,10 +28,11 @@ function request(port, target, { method = 'GET', headers = {}, body } = {}) {
         let json;
         try { json = JSON.parse(raw); } catch {}
         resolve({ status: res.statusCode, headers: res.headers, raw, json });
+        if (headersOnly) req.destroy();
       });
     });
     req.on('error', reject);
-    req.end(data);
+    if (headersOnly) req.flushHeaders(); else req.end(data);
   });
 }
 
@@ -158,7 +159,7 @@ test('read/write quotas are independent, bounded and return Retry-After over act
 test('declared oversized request receives real 413 JSON response', async () => {
   await withServer(async ({ port }) => {
     const result = await request(port, '/api/incidents', {
-      method: 'POST', body: 'x'.repeat(HTTP_LIMITS.maxBodyBytes + 1),
+      method: 'POST', headers: { 'Content-Length': String(HTTP_LIMITS.maxBodyBytes + 1), 'Content-Type': 'application/json' }, headersOnly: true,
     });
     assert.equal(result.status, 413);
     assert.equal(result.json.error.code, 'PAYLOAD_TOO_LARGE');
@@ -168,10 +169,10 @@ test('declared oversized request receives real 413 JSON response', async () => {
 
 test('non-POST and Expect requests never bypass the request body cap', async () => {
   await withServer(async ({ port }) => {
-    const options = await request(port, '/api/health', { method: 'OPTIONS', body: 'x'.repeat(HTTP_LIMITS.maxBodyBytes + 1) });
+    const options = await request(port, '/api/health', { method: 'OPTIONS', headers: { 'Content-Length': String(HTTP_LIMITS.maxBodyBytes + 1) }, headersOnly: true });
     assert.equal(options.status, 413, options.raw);
     assert.equal(options.json.error.code, 'PAYLOAD_TOO_LARGE');
-    const chunked = await request(port, '/api/health', { method: 'GET', headers: { 'Transfer-Encoding': 'chunked' }, body: 'x'.repeat(HTTP_LIMITS.maxBodyBytes + 1) });
+    const chunked = await request(port, '/api/health', { method: 'GET', headers: { 'Transfer-Encoding': 'chunked' }, headersOnly: true });
     assert.equal(chunked.status, 400, chunked.raw);
     assert.equal(chunked.json.error.code, 'BODY_NOT_ALLOWED');
     const getBody = await request(port, '/api/health', { method: 'GET', body: '{}' });

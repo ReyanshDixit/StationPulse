@@ -24,15 +24,15 @@ async function request(base,path,body,headers={}){
   const response=await fetch(base+path,body===undefined?{headers}:{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
   return {status:response.status,body:await response.json(),headers:response.headers};
 }
-async function raw(base,path,buffer,headers){
+async function raw(base,path,buffer,headers,{headersOnly=false}={}){
   return new Promise((resolve,reject)=>{
     const req=http.request(base+path,{method:'POST',headers},res=>{
       const parts=[];
       res.on('data',chunk=>parts.push(chunk));
-      res.on('end',()=>{try{resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(parts)),headers:res.headers});}catch(error){reject(error);}});
+      res.on('end',()=>{try{resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(parts)),headers:res.headers});}catch(error){reject(error);}finally{if(headersOnly)req.destroy();}});
     });
     req.on('error',reject);
-    req.end(buffer);
+    if(headersOnly)req.flushHeaders();else req.end(buffer);
   });
 }
 const telemetry=()=>({station_id:'STN-NCR-05',preset:'HEALTHY'});
@@ -49,7 +49,7 @@ test('body boundary allows exactly 1 MiB, rejects declared and chunked 1 MiB+1 w
   assert.equal(exactResponse.status,201);
   assert.equal(telemetryCount(db),before+1);
   const over=Buffer.concat([exact,Buffer.from(' ')]);
-  const declared=await raw(base,mutationPath,over,{'Content-Type':'application/json','Content-Length':String(over.length)});
+  const declared=await raw(base,mutationPath,over,{'Content-Type':'application/json','Content-Length':String(over.length)},{headersOnly:true});
   assert.equal(declared.status,413);
   assert.equal(declared.body.error.code,'PAYLOAD_TOO_LARGE');
   const chunked=await raw(base,mutationPath,over,{'Content-Type':'application/json','Transfer-Encoding':'chunked'});
