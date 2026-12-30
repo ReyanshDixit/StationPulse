@@ -39,26 +39,33 @@ export function evaluateVerificationCheckRecord(check, {nowMs = Date.now(), maxA
 }
 
 function repairStatus(db, incident, check) {
-  const rows = db.prepare("SELECT * FROM evidence WHERE incident_id=? AND type='REPAIR_LOG' ORDER BY rowid DESC").all(incident.id);
+  const latest = db.prepare("SELECT * FROM evidence WHERE incident_id=? AND type='REPAIR_LOG' ORDER BY rowid DESC LIMIT 1").get(incident.id);
   const lock = db.prepare("SELECT * FROM evidence WHERE incident_id=? AND type='SAFETY_LOCK' ORDER BY rowid DESC LIMIT 1").get(incident.id);
   const assigned = incident.active_handoff_id ? db.prepare('SELECT assigned_tech_name,incident_id,assigned_at FROM handoffs WHERE id=?').get(incident.active_handoff_id) : null;
   const checkTime = timestamp(check?.observed_at);
-  const latest = rows[0];
   const payload = latest ? decode(latest.payload_json) : null;
   const completed = Boolean(latest && payload?.ready_for_verification === true && payload?.phase !== 'STARTED' && sameBayScope(incident.affected_bay_ids_json,payload.affected_bay_ids) && HUMAN_ROLES.includes(latest.actor_role) && finite(timestamp(latest.created_at)));
   const latestChecks=new Map();
-  for (const row of db.prepare("SELECT check_id,outcome FROM check_executions WHERE incident_id=? ORDER BY rowid DESC").all(incident.id)) if (!latestChecks.has(row.check_id)) latestChecks.set(row.check_id,row.outcome);
-  const applicable=[...latestChecks].filter(([id])=>Object.hasOwn(APPROVED_CHECK_MAP,id)&&APPROVED_CHECK_MAP[id].categories.includes(incident.category));
-  const guided = !rows.length && !lock && !flag(incident.safety_locked) && !assigned && !incident.active_handoff_id && applicable.length>0 && applicable.every(([,outcome])=>outcome==='PASS');
-  const ordered = finite(checkTime) && (guided || (completed && checkTime > timestamp(latest.created_at) && rows.every(r => finite(timestamp(r.created_at)) && checkTime > timestamp(r.created_at))));
+  for (const row of db.prepare("SELECT check_id,outcome FROM check_executions WHERE incident_id=? ORDER BY rowid DESC").iterate(incident.id)) if (!latestChecks.has(row.check_id) && Object.hasOwn(APPROVED_CHECK_MAP,row.check_id) && APPROVED_CHECK_MAP[row.check_id].categories.includes(incident.category)) latestChecks.set(row.check_id,row.outcome);
+  const applicable=[...latestChecks];
+  const guided = !latest && !lock && !flag(incident.safety_locked) && !assigned && !incident.active_handoff_id && applicable.length>0 && applicable.every(([,outcome])=>outcome==='PASS');
+  let allRepairRowsPrior = true;
+  if(completed) for(const r of db.prepare("SELECT created_at FROM evidence WHERE incident_id=? AND type='REPAIR_LOG'").iterate(incident.id)) {
+    if(!finite(timestamp(r.created_at)) || checkTime<=timestamp(r.created_at)) {allRepairRowsPrior=false;break;}
+  }
+  const ordered = finite(checkTime) && (guided || (completed && checkTime > timestamp(latest.created_at) && allRepairRowsPrior));
   const technician = completed && latest.actor_role === 'technician' && assigned?.incident_id === incident.id && Boolean(assigned.assigned_tech_name) && assigned.assigned_tech_name === latest.actor_name && finite(timestamp(assigned.assigned_at)) && timestamp(latest.created_at) >= timestamp(assigned.assigned_at);
   const lockReleasedByEvidence = !flag(incident.safety_locked) && !lock || Boolean(lock && technician && finite(timestamp(lock.created_at)) && timestamp(latest.created_at) > timestamp(lock.created_at) && ordered);
   return {ordered:Boolean(ordered), lockReleasedByEvidence:Boolean(lockReleasedByEvidence)};
 }
 
 function evidenceStatus(db,incident,{nowMs=Date.now(),maxAgeMs=CONFIG.MAX_VERIFICATION_CHECK_AGE_MS}={}) {
-  const attempts=db.prepare('SELECT * FROM verification_checks WHERE incident_id=? ORDER BY rowid DESC').all(incident.id);
-  const latest=attempts[0] || null;
+  const latest=db.prepare('SELECT * FROM verification_checks WHERE incident_id=? ORDER BY rowid DESC LIMIT 1').get(incident.id)||null;
+  let stale=0;
+  for(const attempt of db.prepare('SELECT observed_at FROM verification_checks WHERE incident_id=?').iterate(incident.id)) {
+    const observed=timestamp(attempt.observed_at),age=nowMs-observed;
+    if(!(finite(nowMs)&&finite(maxAgeMs)&&maxAgeMs>0&&finite(observed)&&age>=-SKEW_MS&&age<=maxAgeMs)) stale++;
+  }
   const tech=technicalReasons(latest);
   const scope=Boolean(latest && latest.incident_id===incident.id && latest.station_id===incident.station_id && sameBayScope(incident.affected_bay_ids_json, latest.bay_ids_json) && latest.is_simulated===1);
   if (!scope) tech.push('Verification evidence does not match the complete simulated incident scope.');
@@ -73,7 +80,7 @@ function evidenceStatus(db,incident,{nowMs=Date.now(),maxAgeMs=CONFIG.MAX_VERIFI
   if (!repair.ordered) reasons.push('Verification requires qualifying completed repair or a safe guided resolution, and correct evidence ordering.');
   if (!repair.lockReleasedByEvidence) reasons.push('Safety lock requires later assigned technician completed repair and verification in the same incident scope.');
   const passed=tech.length===0;
-  return {latest,passed,fresh,ordered:repair.ordered,lockClear:repair.lockReleasedByEvidence && (flag(incident.safety_locked) ? passed && fresh : true),reasons,stale:attempts.filter(r=>!evaluateVerificationCheckRecord(r,{nowMs,maxAgeMs}).fresh).length};
+  return {latest,passed,fresh,ordered:repair.ordered,lockClear:repair.lockReleasedByEvidence && (flag(incident.safety_locked) ? passed && fresh : true),reasons,stale};
 }
 
 export function evaluateVerificationGate(db,incident,options={}) {

@@ -183,7 +183,7 @@ export function appendAuditEvent(db, {
 }) {
   return withTransaction(db, () => {
   if (!verifyAuditChain(db).valid) throw new Error("Cannot append to a corrupt audit chain");
-  const lastRow = db.prepare('SELECT event_hash FROM audit_events ORDER BY seq DESC LIMIT 1').get();
+  const lastRow = db.prepare('SELECT seq,event_hash FROM audit_events ORDER BY seq DESC LIMIT 1').get();
   const prevHash = lastRow ? lastRow.event_hash : 'GENESIS';
   const eventId = generateId('evt');
   const payloadJson = JSON.stringify(payload);
@@ -202,9 +202,9 @@ export function appendAuditEvent(db, {
 
   db.prepare(`
     INSERT INTO audit_events
-      (event_id, incident_id, event_type, from_state, to_state, actor_role, actor_name, payload_json, prev_hash, event_hash, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(eventId, incidentId, eventType, fromState, toState, actorRole, actorName, payloadJson, prevHash, eventHash, createdAt);
+      (seq, event_id, incident_id, event_type, from_state, to_state, actor_role, actor_name, payload_json, prev_hash, event_hash, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run((lastRow?.seq??0)+1,eventId, incidentId, eventType, fromState, toState, actorRole, actorName, payloadJson, prevHash, eventHash, createdAt);
 
   return {
     event_id: eventId,
@@ -226,13 +226,17 @@ export function appendAuditEvent(db, {
  * Independently verify the entire SHA-256 hash chain across audit_events.
  */
 export function verifyAuditChain(db) {
-  const rows = db.prepare('SELECT * FROM audit_events ORDER BY seq ASC').all();
+  const rows = db.prepare('SELECT * FROM audit_events ORDER BY seq ASC').iterate();
+  const totalEvents = () => db.prepare('SELECT count(*) AS n FROM audit_events').get().n;
   let expectedPrev = 'GENESIS';
+  let count = 0;
   for (const row of rows) {
+    count++;
+    if (row.seq !== count) return { valid:false,total_events:totalEvents(),broken_at_seq:row.seq,reason:`Non-contiguous audit sequence at row ${count}` };
     if (row.prev_hash !== expectedPrev) {
       return {
         valid: false,
-        total_events: rows.length,
+        total_events: totalEvents(),
         broken_at_seq: row.seq,
         reason: `Broken prev_hash link at seq ${row.seq}: expected ${expectedPrev}, got ${row.prev_hash}`,
       };
@@ -252,7 +256,7 @@ export function verifyAuditChain(db) {
     if (row.event_hash !== recomputed) {
       return {
         valid: false,
-        total_events: rows.length,
+        total_events: totalEvents(),
         broken_at_seq: row.seq,
         reason: `Hash mismatch at seq ${row.seq}: content tampered or corrupted`,
       };
@@ -261,7 +265,7 @@ export function verifyAuditChain(db) {
   }
   return {
     valid: true,
-    total_events: rows.length,
+    total_events: count,
     head_hash: expectedPrev,
     verified_at: new Date().toISOString(),
   };
@@ -270,9 +274,9 @@ export function verifyAuditChain(db) {
 export function verifyAuditHistory(db) {
   const stateById = new Map();
   const incidents = new Map(db.prepare('SELECT id,state FROM incidents').all().map(r=>[r.id,r.state]));
-  for (const row of db.prepare('SELECT * FROM audit_events ORDER BY seq').all()) {
+  for (const row of db.prepare('SELECT seq,incident_id,event_type,from_state,to_state,created_at FROM audit_events ORDER BY seq').iterate()) {
     const fail = reason => ({valid:false,broken_at_seq:row.seq,reason});
-    if (typeof row.created_at !== 'string' || !Number.isFinite(Date.parse(row.created_at))) return fail('Invalid audit timestamp');
+    if (typeof row.created_at !== 'string' || !Number.isFinite(Date.parse(row.created_at)) || new Date(Date.parse(row.created_at)).toISOString()!==row.created_at) return fail('Invalid audit timestamp');
     if (row.incident_id === null) {
       if (row.from_state !== null || row.to_state !== null) return fail('Global event includes incident states');
       continue;
@@ -298,7 +302,7 @@ export function safeJsonParse(raw, fallback = null) {
 }
 
 export function nextIncidentCode(db) {
-  const rows = db.prepare('SELECT code FROM incidents').all();
+  const rows = db.prepare('SELECT code FROM incidents').iterate();
   let maxNum = 1000;
   for (const row of rows) {
     const match = String(row.code || '').match(/(\d+)$/);
