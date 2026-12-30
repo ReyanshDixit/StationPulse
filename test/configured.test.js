@@ -75,7 +75,7 @@ test('tracked configuration template has blank credentials and preflights offlin
 
 test('configuration preflight checks canonical provider, timeout ceiling, precedence and missing keys without writes or disclosure', t => {
   const { fixture, database, dir } = workspace(t);
-  fs.writeFileSync(fixture, `HOST=LOCALHOST\nPORT=3001\nSTATIONPULSE_DB_PATH="${database}"\nSTATIONPULSE_LLM_PROVIDER=OPENAI\nOPENAI_API_KEY=${secret}\nSTATIONPULSE_LLM_TIMEOUT_MS=90000\n`);
+  fs.writeFileSync(fixture, `HOST=LOCALHOST\nPORT=3001\nSTATIONPULSE_DB_PATH="${database}"\nSTATIONPULSE_LLM_PROVIDER=OPENAI\nOPENAI_API_KEY=${secret}\nSTATIONPULSE_LLM_TIMEOUT_MS=90000\n`, { mode: 0o600 });
   let result = run(fixture, { PORT: '3002' });
   assert.equal(result.status, 0); assertNoDisclosure(result);
   let info = JSON.parse(result.stdout);
@@ -100,7 +100,7 @@ test('malformed or unsupported configuration fails closed before DB access and r
     `GEMINI_API_KEY="${secret} space"`,
   ];
   for (const entry of rejected) {
-    fs.writeFileSync(fixture, `STATIONPULSE_DB_PATH=${database}\n${entry}\n`);
+    fs.writeFileSync(fixture, `STATIONPULSE_DB_PATH=${database}\n${entry}\n`, { mode: 0o600 });
     const result = run(fixture, {}, 'start');
     assert.equal(result.status, 1); assertNoDisclosure(result); assert.equal(result.stdout, '');
     assert.equal(fs.existsSync(database), false);
@@ -120,7 +120,7 @@ test('configuration loader rejects missing, symlinked, oversized and invalid UTF
 
 test('configured server starts with the same active engine reported by preflight and health', async t => {
   const { fixture, database } = workspace(t);
-  fs.writeFileSync(fixture, `HOST=127.0.0.1\nPORT=0\nSTATIONPULSE_DB_PATH=${database}\nSTATIONPULSE_LLM_PROVIDER=OPENAI\nOPENAI_API_KEY=${secret}\n`);
+  fs.writeFileSync(fixture, `HOST=127.0.0.1\nPORT=0\nSTATIONPULSE_DB_PATH=${database}\nSTATIONPULSE_LLM_PROVIDER=OPENAI\nOPENAI_API_KEY=${secret}\n`, { mode: 0o600 });
   const result = run(fixture); assert.equal(result.status, 0); assertNoDisclosure(result);
   const info = JSON.parse(result.stdout); assert.equal(info.effective_engine, 'llm-openai');
   const live = await liveConfigured(t, 'start', fixture);
@@ -130,7 +130,7 @@ test('configured server starts with the same active engine reported by preflight
 
 test('configured demo launcher forces offline mode and never creates the original configured database', async t => {
   const { fixture, database, dir } = workspace(t);
-  fs.writeFileSync(fixture, `HOST=127.0.0.1\nPORT=0\nSTATIONPULSE_DB_PATH=${database}\nSTATIONPULSE_LLM_PROVIDER=GEMINI\nGEMINI_API_KEY=${secret}\n`);
+  fs.writeFileSync(fixture, `HOST=127.0.0.1\nPORT=0\nSTATIONPULSE_DB_PATH=${database}\nSTATIONPULSE_LLM_PROVIDER=GEMINI\nGEMINI_API_KEY=${secret}\n`, { mode: 0o600 });
   const live = await liveConfigured(t, 'demo', fixture);
   assert.equal(live.engine, 'deterministic-fallback'); assert.match(live.stdout, /external provider disabled/);
   assert.equal(fs.existsSync(database), false);
@@ -213,4 +213,22 @@ test('canonical public root is protected even when itself a symlink and a privat
   assert.equal(accepted.status, 0); assert.equal(JSON.parse(accepted.stdout).ok, true);
   assert.deepEqual(fs.readdirSync(relocated), []);
   assert.equal(fs.existsSync(path.join(dir, 'served-target-private')), false);
+});
+
+
+test('configuration with nonblank provider credentials rejects shared permissions even when the key is overridden or demo would clear it', t => {
+  const { fixture, database, dir } = workspace(t);
+  fs.writeFileSync(fixture, `HOST=127.0.0.1\nPORT=0\nSTATIONPULSE_DB_PATH="${database}"\nSTATIONPULSE_LLM_PROVIDER=none\nOPENAI_API_KEY=${secret}\n`, { mode: 0o600 });
+  fs.chmodSync(fixture, 0o644);
+  for (const action of ['check', 'start', 'demo']) {
+    const result = run(fixture, { OPENAI_API_KEY: '' }, action);
+    assert.equal(result.status, 1); assertNoDisclosure(result); assert.match(result.stderr, /Configuration file containing provider credentials must be owner-only/);
+    assert.deepEqual(fs.readdirSync(dir), ['fixture.env']);
+  }
+  fs.chmodSync(fixture, 0o400);
+  const readOnly = run(fixture, { OPENAI_API_KEY: '' });
+  assert.equal(readOnly.status, 0); assertNoDisclosure(readOnly);
+  fs.chmodSync(fixture, 0o600);
+  const privateFile = run(fixture);
+  assert.equal(privateFile.status, 0); assertNoDisclosure(privateFile);
 });

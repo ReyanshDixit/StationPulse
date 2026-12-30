@@ -59,6 +59,31 @@ function repairStatus(db, incident, check) {
   return {ordered:Boolean(ordered), lockReleasedByEvidence:Boolean(lockReleasedByEvidence)};
 }
 
+function newerScopedUnsafeTelemetry(db,incident,check,nowMs,scanHistory) {
+  if(!check)return false;
+  const checkTime=timestamp(check.observed_at),bays=decode(incident.affected_bay_ids_json);
+  if(!finite(checkTime)||!Array.isArray(bays))return false;
+  const inScope=bay=>bay===null||bays.includes(bay);
+  const unsafe=sample=>sample.is_simulated!==1||!finite(timestamp(sample.observed_at))||detectHazards({telemetry:sample}).hasHazard;
+  if(evaluateScopedSafety(db,incident,{nowMs}).samples.some(sample=>sample&&(!finite(timestamp(sample.observed_at))||(timestamp(sample.observed_at)>checkTime&&unsafe(sample)))))return true;
+  if(!scanHistory)return false;
+  for(const sample of db.prepare('SELECT * FROM telemetry_snapshots WHERE station_id=? AND observed_at>?').iterate(incident.station_id,check.observed_at)) {
+    if(inScope(sample.bay_code)&&unsafe(sample))return true;
+  }
+  let anchor=null;
+  for(const event of db.prepare("SELECT seq,payload_json FROM audit_events WHERE incident_id=? AND event_type IN ('VERIFICATION_REQUEST_RECORDED','VERIFICATION_PASSED','VERIFICATION_FAILED') ORDER BY seq DESC").iterate(incident.id)){
+    if(decode(event.payload_json)?.verification_check_id===check.id){anchor=event.seq;break;}
+  }
+  const events=anchor===null
+    ?db.prepare("SELECT payload_json FROM audit_events WHERE event_type='SIM_TELEMETRY_INJECTED' AND created_at>=?").iterate(check.observed_at)
+    :db.prepare("SELECT payload_json FROM audit_events WHERE seq>? AND event_type='SIM_TELEMETRY_INJECTED'").iterate(anchor);
+  for(const event of events){
+    const observation=decode(event.payload_json);
+    if(observation?.station_id===incident.station_id&&inScope(observation.bay_code)&&(observation.fresh!==true||observation.preset!=='HEALTHY'||!finite(timestamp(observation.observed_at))))return true;
+  }
+  return false;
+}
+
 function evidenceStatus(db,incident,{nowMs=Date.now(),maxAgeMs=CONFIG.MAX_VERIFICATION_CHECK_AGE_MS}={}) {
   const latest=db.prepare('SELECT * FROM verification_checks WHERE incident_id=? ORDER BY rowid DESC LIMIT 1').get(incident.id)||null;
   let stale=0;
@@ -73,7 +98,7 @@ function evidenceStatus(db,incident,{nowMs=Date.now(),maxAgeMs=CONFIG.MAX_VERIFI
   const expires=timestamp(latest?.expires_at);
   const fresh=record.fresh && finite(expires) && expires>=nowMs && expires>timestamp(latest?.observed_at);
   const repair=repairStatus(db,incident,latest);
-  const newerHazard=latest && evaluateScopedSafety(db,incident,{nowMs}).samples.some(sample=>sample && (!finite(timestamp(sample.observed_at)) || (timestamp(sample.observed_at)>timestamp(latest.observed_at) && detectHazards({telemetry:sample}).hasHazard)));
+  const newerHazard=tech.length===0&&newerScopedUnsafeTelemetry(db,incident,latest,nowMs,fresh&&repair.ordered&&repair.lockReleasedByEvidence&&incident.state!=='CLOSED');
   if(newerHazard) tech.push('Newer unsafe or invalid telemetry invalidates passing verification.');
   const reasons=[...tech];
   if (!fresh) reasons.push('Verification is missing, stale, expired or invalid.');

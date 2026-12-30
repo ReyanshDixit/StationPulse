@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { api, resetClientSession, setAuthenticationRequiredHandler, setClientPrincipal } from '../public/js/api.js';
-import { normalizeSession, sessionWorkspace, sameSession, sessionIdentity } from '../public/js/auth-session.js';
+import { normalizeSession, sessionWorkspace, sameSession, sessionIdentity, confirmedLoginSession } from '../public/js/auth-session.js';
 import { initDatabase } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { getIncidentBundle, assignTechnician } from '../src/services/incident-service.js';
@@ -26,6 +26,16 @@ test('malformed or unauthenticated sessions cannot expose a workspace; valid rol
   assert.equal(sessionIdentity(organization('technician')),'test-user · Technician');
   assert.equal(sameSession(organization('ops'),organization('ops')),true);
   assert.equal(sameSession(organization('partner'),organization('ops')),false);
+});
+
+test('login confirmation binds the requested account and observed session to the authenticated response',()=>{
+  const ops=organization('ops');
+  const driver={mode:'organization',authenticated:true,user:{username:'other-user',role:'driver'}};
+  const locked={mode:'organization',authenticated:false,user:null};
+  assert.deepEqual(confirmedLoginSession('test-user',ops,ops),ops);
+  assert.equal(confirmedLoginSession('other-user',ops,ops),null);
+  for(const next of [driver,organization('partner'),locked,null,{mode:'demo',authenticated:false,user:null}])assert.equal(confirmedLoginSession('test-user',ops,next),null);
+  assert.equal(confirmedLoginSession('other-user',driver,ops),null);
 });
 
 test('auth requests are never coalesced, retained as uncertain writes or assigned idempotency keys',async t=>{

@@ -1,5 +1,5 @@
 import { api, resetClientSession, setAuthenticationRequiredHandler, setClientPrincipal } from './api.js';
-import { normalizeSession, sessionWorkspace, sameSession, sessionIdentity } from './auth-session.js';
+import { normalizeSession, sessionWorkspace, sameSession, sessionIdentity, confirmedLoginSession } from './auth-session.js';
 import { closeActiveModal, escapeHtml, openModal, renderErrorBanner, renderLoading, toast, truncHash, isAuditValid } from './components.js';
 import { renderOpsView } from './views/ops.js';
 import { renderPartnerView } from './views/partner.js';
@@ -401,6 +401,11 @@ async function checkSession({ explicit = false } = {}) {
     if (ticket !== sessionRequest || authOperation) return;
     if (!next) throw new Error('Invalid session response');
     if (sameSession(session, next) && (canOpenWorkspace() && !workspaceActions.hidden || !canOpenWorkspace() && !explicit)) return;
+    if (knownMode === 'organization' && next.mode === 'organization' && next.authenticated && !sameSession(session, next)) {
+      session = Object.freeze({ mode: 'organization', authenticated: false, user: null });
+      showLocked('The account changed or the session could not be confirmed. Sign in again before continuing.', { login: true });
+      return;
+    }
     applySession(next, session?.authenticated && !next.authenticated ? 'Your session ended. Sign in again.' : '');
   } catch {
     if (ticket !== sessionRequest || authOperation) return;
@@ -422,14 +427,15 @@ async function submitLogin(event) {
   const status = document.getElementById('auth-status');
   status.textContent = 'Signing in…';
   try {
+    const username = form.elements.username.value;
     let password = form.elements.password.value;
     form.elements.password.value = '';
     let operation;
-    try { operation = api.login(form.elements.username.value, password); }
+    try { operation = api.login(username, password); }
     finally { password = ''; }
-    await operation;
-    const next = normalizeSession(await api.getSession());
-    if (!next || next.mode !== 'organization' || !next.authenticated) throw new Error('Session unavailable');
+    const login = await operation;
+    const next = confirmedLoginSession(username, login, await api.getSession());
+    if (!next) throw new Error('Session unavailable');
     applySession(next);
   } catch (err) {
     if (form.isConnected) {

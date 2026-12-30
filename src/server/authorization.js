@@ -31,6 +31,10 @@ export function authorizeMutation({db,auth,user,pathname,body,id,action}){
   }
   if(pathname==='/api/incidents'){
     if(!['ops','partner'].includes(user.role))deny();
+    if(body.force_new===true){
+      if(user.role!=='ops')deny();
+      if(typeof body.force_reason!=='string'||body.force_reason.trim().length<5)throw createHttpError(400,'VALIDATION_ERROR');
+    }
     return bindIdentity(body,user,'reporter_role','reporter_name');
   }
   if(user.role==='partner'&&!PARTNER_ACTIONS.has(action))deny();
