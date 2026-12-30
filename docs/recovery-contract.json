@@ -1,0 +1,1752 @@
+{
+  "contract_version": "2.0-review",
+  "status": "frozen_target_not_implemented",
+  "baseline_commit": "52ae33597b77c998223196ada50ccde3b6625e2b",
+  "schema_dialect": "StationPulse validateSchema subset + strict own-property checks; nullable follows existing dialect; timestamp validity and every semantic predicate checked outside schema",
+  "baseline_sha256": {
+    "src/config.js": "ad58429d21c96facb9c658996543f8a9c88426a7c1f5af93ce3c1a1b3737a5c9",
+    "src/shared/state-machine.js": "2a84534700a204b72a63c078fd1ebf23a4e0142eb7c1a7dc6eba216f3e629af1",
+    "src/shared/schemas.js": "f5fb0407ee5d9c9439de0c29f2d371e727b30ab8bdc719b32f644785d41f743d",
+    "src/shared/catalog.js": "6d884828317cb894d6c89338d0cb3a3b5ddaae8b0ea6454a3dfe112830a24a61",
+    "src/db/schema.sql": "2d574f89371cf90d77f9580a4e234897f393cb8a93f5cf31001077e91e96b3d8",
+    "src/db/database.js": "972fc1feeabb34145efc07b8f3955a5d7f015d8883fb9003e23e907575e5cb3c",
+    "docs/CONTRACT.md": "4bbf1449cf1f892c305b4429d750ad10041d5fb016beaff9554a269f5a4cbb14"
+  },
+  "simulation_only": true,
+  "states": [
+    "REPORTED",
+    "TRIAGING",
+    "NEEDS_INFO",
+    "GUIDED_CHECKS",
+    "ESCALATED",
+    "TECH_ASSIGNED",
+    "IN_REPAIR",
+    "AWAITING_REPAIR",
+    "VERIFYING",
+    "VERIFIED",
+    "CLOSED"
+  ],
+  "terminal": "CLOSED",
+  "transitions": {
+    "REPORTED": [
+      "TRIAGING",
+      "ESCALATED"
+    ],
+    "TRIAGING": [
+      "NEEDS_INFO",
+      "GUIDED_CHECKS",
+      "ESCALATED"
+    ],
+    "NEEDS_INFO": [
+      "TRIAGING",
+      "ESCALATED"
+    ],
+    "GUIDED_CHECKS": [
+      "AWAITING_REPAIR",
+      "ESCALATED",
+      "VERIFYING",
+      "NEEDS_INFO"
+    ],
+    "ESCALATED": [
+      "TECH_ASSIGNED",
+      "AWAITING_REPAIR"
+    ],
+    "TECH_ASSIGNED": [
+      "IN_REPAIR",
+      "ESCALATED"
+    ],
+    "IN_REPAIR": [
+      "AWAITING_REPAIR",
+      "VERIFYING",
+      "ESCALATED"
+    ],
+    "AWAITING_REPAIR": [
+      "IN_REPAIR",
+      "VERIFYING",
+      "ESCALATED"
+    ],
+    "VERIFYING": [
+      "VERIFIED",
+      "IN_REPAIR",
+      "ESCALATED"
+    ],
+    "VERIFIED": [
+      "CLOSED",
+      "IN_REPAIR"
+    ],
+    "CLOSED": []
+  },
+  "thresholds": {
+    "telemetry_max_age_ms": 600000,
+    "verification_max_age_ms": 900000,
+    "duplicate_window_ms": 7200000,
+    "max_future_skew_ms": 60000,
+    "min_confidence": 0.55,
+    "stale_sensitive_confidence": 0.75,
+    "failed_guided_checks_escalate_at": 2,
+    "failed_verifications_escalate_at": 2,
+    "max_simulated_pack_temp_c": 45,
+    "min_simulated_mains_voltage_v": 195,
+    "max_simulated_mains_voltage_v": 255,
+    "min_simulated_charge_voltage_v": 56,
+    "min_simulated_charge_current_a": 8,
+    "extended_outage_minutes": 10,
+    "ready_soc_pct": 80,
+    "sim_swaps_per_bay_hour": 4,
+    "max_body_bytes": 1048576,
+    "proposed_rate_limit": {
+      "reads_per_minute": 120,
+      "mutations_per_minute": 30,
+      "window_seconds": 60
+    },
+    "llm_timeout_ms": 6000
+  },
+  "closure_predicates": [
+    "verification_present",
+    "verification_passed",
+    "verification_fresh",
+    "verification_newer_than_repair",
+    "no_safety_lock",
+    "state_ready_to_close",
+    "human_confirmation_approved"
+  ],
+  "approved_check_ids": [
+    "CHK_LED_STATUS",
+    "CHK_VISUAL_CABLE_DEBRIS",
+    "CHK_RESEAT_CONNECTOR_OFF",
+    "CHK_OTHER_BAYS_POWER",
+    "CHK_EXT_BREAKER_OBSERVE",
+    "CHK_TRY_KNOWN_GOOD_PACK",
+    "CHK_PACK_SERIAL_SCAN",
+    "CHK_ROUTER_LINK_LED",
+    "CHK_VENT_CLEARANCE"
+  ],
+  "audit_row": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "seq",
+      "event_id",
+      "incident_id",
+      "event_type",
+      "from_state",
+      "to_state",
+      "actor_role",
+      "actor_name",
+      "payload_json",
+      "prev_hash",
+      "event_hash",
+      "created_at"
+    ],
+    "properties": {
+      "seq": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "event_id": {
+        "type": "string"
+      },
+      "incident_id": {
+        "type": "string",
+        "nullable": true
+      },
+      "event_type": {
+        "type": "string"
+      },
+      "from_state": {
+        "type": "string",
+        "enum": [
+          "REPORTED",
+          "TRIAGING",
+          "NEEDS_INFO",
+          "GUIDED_CHECKS",
+          "ESCALATED",
+          "TECH_ASSIGNED",
+          "IN_REPAIR",
+          "AWAITING_REPAIR",
+          "VERIFYING",
+          "VERIFIED",
+          "CLOSED"
+        ],
+        "nullable": true
+      },
+      "to_state": {
+        "type": "string",
+        "enum": [
+          "REPORTED",
+          "TRIAGING",
+          "NEEDS_INFO",
+          "GUIDED_CHECKS",
+          "ESCALATED",
+          "TECH_ASSIGNED",
+          "IN_REPAIR",
+          "AWAITING_REPAIR",
+          "VERIFYING",
+          "VERIFIED",
+          "CLOSED"
+        ],
+        "nullable": true
+      },
+      "actor_role": {
+        "type": "string",
+        "enum": [
+          "partner",
+          "ops",
+          "technician",
+          "driver",
+          "agent",
+          "system"
+        ]
+      },
+      "actor_name": {
+        "type": "string"
+      },
+      "payload_json": {
+        "type": "string"
+      },
+      "prev_hash": {
+        "type": "string",
+        "pattern": "^(GENESIS|[0-9a-f]{64})$"
+      },
+      "event_hash": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "created_at": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+      }
+    }
+  },
+  "tools": {
+    "read_station_telemetry": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "station_id"
+        ],
+        "properties": {
+          "station_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 40
+          },
+          "bay_id": {
+            "type": "string",
+            "maxLength": 20
+          }
+        }
+      },
+      "success": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "read_station_telemetry"
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "station_id",
+              "station_name",
+              "station_status",
+              "bay_requested",
+              "bay_matched",
+              "telemetry",
+              "fresh",
+              "age_minutes",
+              "max_age_minutes"
+            ],
+            "properties": {
+              "station_id": {
+                "type": "string"
+              },
+              "station_name": {
+                "type": "string"
+              },
+              "station_status": {
+                "type": "string",
+                "enum": [
+                  "ONLINE",
+                  "DEGRADED",
+                  "OFFLINE"
+                ]
+              },
+              "bay_requested": {
+                "type": "string",
+                "nullable": true
+              },
+              "bay_matched": {
+                "type": "boolean"
+              },
+              "telemetry": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "station_id",
+                  "bay_code",
+                  "mains_voltage_v",
+                  "mains_frequency_hz",
+                  "output_voltage_v",
+                  "output_current_a",
+                  "ambient_temp_c",
+                  "pack_temp_c",
+                  "error_code",
+                  "network_status",
+                  "observed_at",
+                  "is_simulated"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "station_id": {
+                    "type": "string"
+                  },
+                  "bay_code": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "mains_voltage_v": {
+                    "type": "number"
+                  },
+                  "mains_frequency_hz": {
+                    "type": "number"
+                  },
+                  "output_voltage_v": {
+                    "type": "number"
+                  },
+                  "output_current_a": {
+                    "type": "number"
+                  },
+                  "ambient_temp_c": {
+                    "type": "number"
+                  },
+                  "pack_temp_c": {
+                    "type": "number"
+                  },
+                  "error_code": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "network_status": {
+                    "type": "string",
+                    "enum": [
+                      "CONNECTED",
+                      "INTERMITTENT",
+                      "OFFLINE"
+                    ]
+                  },
+                  "observed_at": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                  },
+                  "is_simulated": {
+                    "type": "integer",
+                    "const": 1
+                  }
+                },
+                "nullable": true
+              },
+              "fresh": {
+                "type": "boolean"
+              },
+              "age_minutes": {
+                "type": "number",
+                "nullable": true
+              },
+              "max_age_minutes": {
+                "type": "number"
+              }
+            }
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "read_station_telemetry"
+          },
+          "output": {
+            "const": null
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "get_approved_checks": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "category"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "CHARGER_FAULT",
+              "POWER_OUTAGE",
+              "BATTERY_NOT_CHARGING",
+              "THERMAL_ALERT",
+              "CONNECTOR_ISSUE",
+              "NETWORK_OFFLINE"
+            ]
+          }
+        }
+      },
+      "success": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "get_approved_checks"
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "category",
+              "checks",
+              "check_ids"
+            ],
+            "properties": {
+              "category": {
+                "type": "string",
+                "enum": [
+                  "CHARGER_FAULT",
+                  "POWER_OUTAGE",
+                  "BATTERY_NOT_CHARGING",
+                  "THERMAL_ALERT",
+                  "CONNECTOR_ISSUE",
+                  "NETWORK_OFFLINE"
+                ]
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "title",
+                    "instruction",
+                    "safety_level",
+                    "estimated_minutes",
+                    "expected_pass"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "instruction": {
+                      "type": "string"
+                    },
+                    "safety_level": {
+                      "type": "string",
+                      "const": "NON_INVASIVE"
+                    },
+                    "estimated_minutes": {
+                      "type": "integer"
+                    },
+                    "expected_pass": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "check_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "get_approved_checks"
+          },
+          "output": {
+            "const": null
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "record_check_result": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "incident_id",
+          "check_id",
+          "outcome",
+          "actor_name",
+          "actor_role"
+        ],
+        "properties": {
+          "incident_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 60
+          },
+          "check_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 60
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "FAIL",
+              "UNABLE"
+            ]
+          },
+          "actor_name": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 80
+          },
+          "actor_role": {
+            "type": "string",
+            "enum": [
+              "partner",
+              "ops",
+              "technician"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        }
+      },
+      "success": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "record_check_result"
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "incident_id",
+              "check_id",
+              "title",
+              "outcome",
+              "actor_role",
+              "actor_name",
+              "note",
+              "observed_at",
+              "evidence_id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "incident_id": {
+                "type": "string"
+              },
+              "check_id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "PASS",
+                  "FAIL",
+                  "UNABLE"
+                ]
+              },
+              "actor_role": {
+                "type": "string",
+                "enum": [
+                  "partner",
+                  "ops",
+                  "technician"
+                ]
+              },
+              "actor_name": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string",
+                "nullable": true
+              },
+              "observed_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+              },
+              "evidence_id": {
+                "type": "string"
+              }
+            }
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "record_check_result"
+          },
+          "output": {
+            "const": null
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "update_bay_availability": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "station_id",
+          "bay_ids",
+          "status",
+          "reason"
+        ],
+        "properties": {
+          "station_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 40
+          },
+          "bay_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "UNAVAILABLE",
+              "DEGRADED",
+              "LOCKED_SAFETY",
+              "AVAILABLE"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 300
+          },
+          "verification_passed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "success": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "update_bay_availability"
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "station_id",
+              "station_status",
+              "updated_count",
+              "updated_bays",
+              "reason",
+              "updated_at"
+            ],
+            "properties": {
+              "station_id": {
+                "type": "string"
+              },
+              "station_status": {
+                "type": "string",
+                "enum": [
+                  "ONLINE",
+                  "DEGRADED",
+                  "OFFLINE"
+                ]
+              },
+              "updated_count": {
+                "type": "integer"
+              },
+              "updated_bays": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "bay_code",
+                    "previous_status",
+                    "new_status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "bay_code": {
+                      "type": "string"
+                    },
+                    "previous_status": {
+                      "type": "string",
+                      "enum": [
+                        "AVAILABLE",
+                        "CHARGING",
+                        "UNAVAILABLE",
+                        "DEGRADED",
+                        "LOCKED_SAFETY"
+                      ]
+                    },
+                    "new_status": {
+                      "type": "string",
+                      "enum": [
+                        "AVAILABLE",
+                        "CHARGING",
+                        "UNAVAILABLE",
+                        "DEGRADED",
+                        "LOCKED_SAFETY"
+                      ]
+                    }
+                  }
+                }
+              },
+              "reason": {
+                "type": "string"
+              },
+              "updated_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+              }
+            }
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "update_bay_availability"
+          },
+          "output": {
+            "const": null
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "find_driver_alternatives": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin_station_id"
+        ],
+        "properties": {
+          "origin_station_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 40
+          },
+          "min_charged_batteries": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "success": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "find_driver_alternatives"
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "origin_station_id",
+              "origin_name",
+              "min_charged_batteries",
+              "alternatives",
+              "top_recommendation"
+            ],
+            "properties": {
+              "origin_station_id": {
+                "type": "string"
+              },
+              "origin_name": {
+                "type": "string"
+              },
+              "min_charged_batteries": {
+                "type": "integer"
+              },
+              "alternatives": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "station_id",
+                    "name",
+                    "area",
+                    "city",
+                    "status",
+                    "distance_km",
+                    "eta_minutes",
+                    "ready_batteries_count",
+                    "available_bays_count",
+                    "total_bays",
+                    "telemetry_fresh",
+                    "telemetry_age_minutes",
+                    "stale_warning",
+                    "meets_requirement",
+                    "recommended"
+                  ],
+                  "properties": {
+                    "station_id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "area": {
+                      "type": "string"
+                    },
+                    "city": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ONLINE",
+                        "DEGRADED",
+                        "OFFLINE"
+                      ]
+                    },
+                    "distance_km": {
+                      "type": "number"
+                    },
+                    "eta_minutes": {
+                      "type": "integer"
+                    },
+                    "ready_batteries_count": {
+                      "type": "integer"
+                    },
+                    "available_bays_count": {
+                      "type": "integer"
+                    },
+                    "total_bays": {
+                      "type": "integer"
+                    },
+                    "telemetry_fresh": {
+                      "type": "boolean"
+                    },
+                    "telemetry_age_minutes": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "stale_warning": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "meets_requirement": {
+                      "type": "boolean"
+                    },
+                    "recommended": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "top_recommendation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "station_id",
+                  "name",
+                  "area",
+                  "city",
+                  "status",
+                  "distance_km",
+                  "eta_minutes",
+                  "ready_batteries_count",
+                  "available_bays_count",
+                  "total_bays",
+                  "telemetry_fresh",
+                  "telemetry_age_minutes",
+                  "stale_warning",
+                  "meets_requirement",
+                  "recommended"
+                ],
+                "properties": {
+                  "station_id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "area": {
+                    "type": "string"
+                  },
+                  "city": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ONLINE",
+                      "DEGRADED",
+                      "OFFLINE"
+                    ]
+                  },
+                  "distance_km": {
+                    "type": "number"
+                  },
+                  "eta_minutes": {
+                    "type": "integer"
+                  },
+                  "ready_batteries_count": {
+                    "type": "integer"
+                  },
+                  "available_bays_count": {
+                    "type": "integer"
+                  },
+                  "total_bays": {
+                    "type": "integer"
+                  },
+                  "telemetry_fresh": {
+                    "type": "boolean"
+                  },
+                  "telemetry_age_minutes": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "stale_warning": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "meets_requirement": {
+                    "type": "boolean"
+                  },
+                  "recommended": {
+                    "type": "boolean"
+                  }
+                },
+                "nullable": true
+              }
+            }
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "find_driver_alternatives"
+          },
+          "output": {
+            "const": null
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "prepare_technician_handoff": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "incident_id",
+          "priority",
+          "reason"
+        ],
+        "properties": {
+          "incident_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 60
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "P1_SAFETY",
+              "P2_URGENT",
+              "P3_STANDARD"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 1000
+          },
+          "required_skills": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 60
+            }
+          },
+          "safety_precautions": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 160
+            }
+          }
+        }
+      },
+      "success": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "prepare_technician_handoff"
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "handoff_id",
+              "incident_id",
+              "priority",
+              "status",
+              "auto_dispatched",
+              "reason",
+              "required_skills",
+              "safety_precautions",
+              "dossier",
+              "created_at"
+            ],
+            "properties": {
+              "handoff_id": {
+                "type": "string"
+              },
+              "incident_id": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "P1_SAFETY",
+                  "P2_URGENT",
+                  "P3_STANDARD"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "const": "DRAFT"
+              },
+              "auto_dispatched": {
+                "type": "boolean",
+                "const": false
+              },
+              "reason": {
+                "type": "string"
+              },
+              "required_skills": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "safety_precautions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "dossier": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "incident_code",
+                  "station_name",
+                  "affected_bays",
+                  "category",
+                  "severity",
+                  "safety_flags",
+                  "telemetry_snapshot",
+                  "attempted_checks",
+                  "recent_evidence",
+                  "note"
+                ],
+                "properties": {
+                  "incident_code": {
+                    "type": "string"
+                  },
+                  "station_name": {
+                    "type": "string"
+                  },
+                  "affected_bays": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "category": {
+                    "type": "string",
+                    "enum": [
+                      "CHARGER_FAULT",
+                      "POWER_OUTAGE",
+                      "BATTERY_NOT_CHARGING",
+                      "THERMAL_ALERT",
+                      "CONNECTOR_ISSUE",
+                      "NETWORK_OFFLINE"
+                    ]
+                  },
+                  "severity": {
+                    "type": "string",
+                    "enum": [
+                      "LOW",
+                      "MEDIUM",
+                      "HIGH",
+                      "CRITICAL"
+                    ]
+                  },
+                  "safety_flags": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "code",
+                        "severity",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "LOW",
+                            "MEDIUM",
+                            "HIGH",
+                            "CRITICAL"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "telemetry_snapshot": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "mains_voltage_v",
+                      "output_voltage_v",
+                      "output_current_a",
+                      "pack_temp_c",
+                      "error_code",
+                      "observed_at"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "mains_voltage_v": {
+                        "type": "number"
+                      },
+                      "output_voltage_v": {
+                        "type": "number"
+                      },
+                      "output_current_a": {
+                        "type": "number"
+                      },
+                      "pack_temp_c": {
+                        "type": "number"
+                      },
+                      "error_code": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "observed_at": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                      }
+                    },
+                    "nullable": true
+                  },
+                  "attempted_checks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "check_id",
+                        "title",
+                        "outcome",
+                        "actor_name",
+                        "note",
+                        "observed_at"
+                      ],
+                      "properties": {
+                        "check_id": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": [
+                            "PASS",
+                            "FAIL",
+                            "UNABLE"
+                          ]
+                        },
+                        "actor_name": {
+                          "type": "string"
+                        },
+                        "note": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "observed_at": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                        }
+                      }
+                    }
+                  },
+                  "recent_evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "type",
+                        "actor_role",
+                        "actor_name",
+                        "summary",
+                        "created_at"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string"
+                        },
+                        "actor_role": {
+                          "type": "string",
+                          "enum": [
+                            "partner",
+                            "ops",
+                            "technician",
+                            "driver",
+                            "agent",
+                            "system"
+                          ]
+                        },
+                        "actor_name": {
+                          "type": "string"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                        }
+                      }
+                    }
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                }
+              },
+              "created_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+              }
+            }
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "prepare_technician_handoff"
+          },
+          "output": {
+            "const": null
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "run_health_verification_check": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "incident_id",
+          "station_id",
+          "bay_ids"
+        ],
+        "properties": {
+          "incident_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 60
+          },
+          "station_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 40
+          },
+          "bay_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20
+            }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "AUTO",
+              "FORCE_PASS",
+              "FORCE_FAIL",
+              "FORCE_STALE"
+            ]
+          }
+        }
+      },
+      "success": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "run_health_verification_check"
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "incident_id",
+              "station_id",
+              "bay_ids",
+              "health_ok",
+              "charge_cycle_ok",
+              "soh_ok",
+              "voltage_v",
+              "current_a",
+              "temp_c",
+              "result",
+              "failure_reasons",
+              "performed_by_role",
+              "performed_by_name",
+              "note",
+              "is_simulated",
+              "observed_at",
+              "expires_at",
+              "mode"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "incident_id": {
+                "type": "string"
+              },
+              "station_id": {
+                "type": "string"
+              },
+              "bay_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "health_ok": {
+                "type": "integer",
+                "enum": [
+                  0,
+                  1
+                ]
+              },
+              "charge_cycle_ok": {
+                "type": "integer",
+                "enum": [
+                  0,
+                  1
+                ]
+              },
+              "soh_ok": {
+                "type": "integer",
+                "enum": [
+                  0,
+                  1
+                ]
+              },
+              "voltage_v": {
+                "type": "number"
+              },
+              "current_a": {
+                "type": "number"
+              },
+              "temp_c": {
+                "type": "number"
+              },
+              "result": {
+                "type": "string",
+                "enum": [
+                  "PASS",
+                  "FAIL"
+                ]
+              },
+              "failure_reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "performed_by_role": {
+                "type": "string",
+                "const": "agent"
+              },
+              "performed_by_name": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "is_simulated": {
+                "type": "integer",
+                "const": 1
+              },
+              "observed_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+              },
+              "expires_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "AUTO",
+                  "FORCE_PASS",
+                  "FORCE_FAIL",
+                  "FORCE_STALE"
+                ]
+              }
+            }
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "tool_name",
+          "output",
+          "validation_ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "tool_name": {
+            "type": "string",
+            "const": "run_health_verification_check"
+          },
+          "output": {
+            "const": null
+          },
+          "validation_ok": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "acceptance_ids": [
+    "A01",
+    "A02",
+    "A03",
+    "A04",
+    "A05",
+    "A06",
+    "A07",
+    "A08",
+    "A09",
+    "A10",
+    "A11",
+    "A12",
+    "A13",
+    "A14",
+    "A15",
+    "A16",
+    "A17",
+    "A18",
+    "A19",
+    "A20"
+  ]
+}
