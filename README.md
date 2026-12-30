@@ -1,7 +1,7 @@
 <h1 align="center">StationPulse</h1>
 
 <p align="center"><strong>EV swap station fault recovery and service restoration</strong></p>
-<p align="center">HackSmart 2.0 · Track 3 · Local, simulation-only prototype</p>
+<p align="center">HackSmart 2.0 · Three challenge workflows · Local, simulation-only prototype</p>
 
 <p align="center">
   <a href="https://nodejs.org/"><img alt="Node.js 22.16+" src="https://img.shields.io/badge/Node.js-22.16%2B-339933?logo=nodedotjs&amp;logoColor=white"></a>
@@ -16,7 +16,7 @@
 
 <h2 align="center">What StationPulse Does</h2>
 
-An unavailable swap bay reduces capacity and makes it harder for drivers to find a charged pack. StationPulse models the recovery workflow: accept a fault report, isolate the affected simulated scope, gather evidence, keep unsafe cases locked, verify a repair, and restore bay availability only after confirmation. The decision to change state is deterministic and executed outside the model.
+StationPulse ties three synthetic workflows to one local inventory and audit trail: trip-fit battery allocation, custody and fair discrepancy resolution, and fault recovery. An unavailable swap bay reduces capacity and makes it harder for drivers to find a charged pack; the original station recovery workflow is: accept a fault report, isolate the affected simulated scope, gather evidence, keep unsafe cases locked, verify a repair, and restore bay availability only after confirmation. The decision to change state is deterministic and executed outside the model.
 
 | Feature | Implementation |
 |---|---|
@@ -27,6 +27,8 @@ An unavailable swap bay reduces capacity and makes it harder for drivers to find
 | Auditable recovery | Append-only audit events link through SHA-256. Independent semantic replay checks legal transitions and stored state. Corrupt or inconsistent history blocks mutations rather than being silently repaired. |
 | Driver alternatives | Recommends only fresh, eligible simulated stations and available bays, excludes the original station, and labels unavailable or stale evidence. Estimates are not reservations or real-world directions. |
 | Local resilience | Strict JSON validation, request IDs, bounded admission and write replay, explicit overload responses, a separate readiness endpoint, and isolation of new simulation generations. |
+| Trip-fit allocation | Deterministic illustrative range and stock eligibility, explained outcome, atomic issuance and no-match handling. |
+| Custody and disputes | Hash-chained handovers, mismatch/missing/damage cases, evidence, named respondent and explicit Ops closure without automatic blame or ready-stock restoration. |
 | Guided demo | Explicit Operations confirmation starts a separate retained generation only when the effective engine is offline. An interactive guide links to role-specific actions and expected gate outcomes without automatically approving or closing incidents. |
 | Explicit local configuration | Blank-key configuration template, redacted preflight, supported provider validation and offline demo startup; no credentials are required for the demonstration. |
 | Authenticated organization rehearsal | Explicit private configuration, locally provisioned role accounts, server-side session and authorization checks, separate protected simulation storage and no demo reset in the authenticated environment. |
@@ -149,6 +151,7 @@ Open the printed loopback URL (default `http://127.0.0.1:3000`). The demo comman
 | `npm run seed` | Seed an absent path or empty initialized StationPulse generation; skip a valid populated generation, reject unrelated or invalid files before writing. |
 | `npm run reset` | Create a separately seeded sibling generation, retain prior files and print the new database path. |
 | `npm run simulate` | Run isolated deterministic recovery scenarios. |
+| `npm run simulate:batteries -- --json` | Run isolated battery allocation, no-match and custody dispute workflows over the local API. |
 | `node --disable-warning=ExperimentalWarning scripts/simulate.js --json` | Export a machine-readable simulated outcome; no application database touched. |
 | `npm test` | Run offline unit, integration and local API checks. |
 | `CHROMIUM_BIN="/path/to/chromium" npm run verify:release` | Verify a clean committed local prototype: tests, syntax, audit, capacity, configuration, credentials, documentation and both browser suites. |
@@ -245,6 +248,7 @@ See the [REST contract](docs/CONTRACT.md) for other state transitions, payloads,
 | [Organization deployment](docs/organization-deployment.md) | Private accounts, isolated local staging, role acceptance, backup/rollback and release prerequisites |
 | [Organization verification](docs/ORGANIZATION-VERIFICATION.md) | Measured authentication, storage provenance, browser and equipment-readiness results |
 | [Final release gate](docs/FINAL-RELEASE-GATE.md) | Complete original contract acceptance map, final hardening and local versus production ship decision |
+| [Three challenge workflows](docs/THREE-TRACKS.md) | Track 1–3 comparison, trip-fit model, custody lifecycle, integration and demonstrations |
 | [Equipment assurance](docs/equipment-readiness.md) | Independent evidence and operational approval workflow, explicit readiness blockers |
 | [Configuration guide](docs/configuration.md) | Local settings, blank keys, validation, isolation and organizational adoption boundary |
 | [Demo runbook](docs/demo-runbook.md) | Isolated setup, recovery walkthrough, reset, verification and troubleshooting |
