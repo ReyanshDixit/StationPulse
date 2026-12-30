@@ -5,16 +5,24 @@
  */
 
 import { CONFIG } from '../../config.js';
-import { generateId, safeJsonParse } from '../../db/database.js';
+import { generateId, safeJsonParse, withTransaction } from '../../db/database.js';
 import {
-  detectHazards,
   shouldEscalate,
   validateAgentTextSafety,
 } from '../../domain/safety-gate.js';
 import { generateDeterministicOutput } from '../llm-adapter.js';
 import { invokeTool } from '../tools.js';
+import { strict,text,nullableText,count,bool,state,priority,assertCurrentIncident,scopedStreamSafety,streamError } from './boundary.js';
+
+const DIAGNOSTICS_SCHEMA=strict({summary:text(1000),recommended_next_state:state,escalate:bool,priority,counts:strict({pass:count,fail:count,unable:count,failed_verifications:count,remaining_checks:count}),latest_check_id:nullableText(60),latest_outcome:{type:'string',nullable:true,enum:['PASS','FAIL','UNABLE']}});
 
 export function runDiagnosticsStream(db, incident, latestCheckExecution = null) {
+  return withTransaction(db,()=>{
+  assertCurrentIncident(db,incident,['GUIDED_CHECKS','VERIFYING']);
+  const persisted=latestCheckExecution && db.prepare('SELECT * FROM check_executions WHERE id=? AND incident_id=?').get(latestCheckExecution.id??'',incident.id);
+  const latest=db.prepare('SELECT * FROM check_executions WHERE incident_id=? ORDER BY rowid DESC LIMIT 1').get(incident.id);
+  if(latestCheckExecution && (!persisted||persisted.id!==latest?.id)) throw streamError('CHECK_EVIDENCE_DENIED','Guided check evidence must be the latest recorded attempt for this incident.');
+  latestCheckExecution=latest||null;
   const startMs = Date.now();
   const createdAt = new Date(startMs).toISOString();
   const agentRunId = generateId('run');
@@ -44,33 +52,16 @@ export function runDiagnosticsStream(db, incident, latestCheckExecution = null) 
     .get(incident.id);
   const failedVerificationsCount = failedVerificationsRow ? failedVerificationsRow.cnt : 0;
 
-  // Read fresh telemetry snapshot via bounded tool
-  const affectedBays = safeJsonParse(incident.affected_bay_ids_json, []);
-  const telToolRes = invokeTool(db, {
-    toolName: 'read_station_telemetry',
-    input: {
-      station_id: incident.station_id,
-      ...(affectedBays[0] ? { bay_id: affectedBays[0] } : {}),
-    },
-    incidentId: incident.id,
-    agentRunId,
-  });
-  const telemetry = telToolRes.ok ? telToolRes.output?.telemetry : null;
-  const telemetryFresh = Boolean(telToolRes.ok ? telToolRes.output?.fresh : false);
-  const telemetryAgeMinutes = telToolRes.ok ? telToolRes.output?.age_minutes : null;
+  const affectedBays=safeJsonParse(incident.affected_bay_ids_json,[]);
+  const telemetryReads=affectedBays.map(bay=>invokeTool(db,{
+    toolName:'read_station_telemetry',input:{station_id:incident.station_id,bay_id:bay},incidentId:incident.id,agentRunId,
+  }));
+  const exactReads=telemetryReads.filter(result=>result.ok && result.output?.bay_matched && result.output?.telemetry?.is_simulated===1).map(result=>result.output);
+  const safetyResult=scopedStreamSafety(db,incident,latestCheckExecution?.note||'');
+  const telemetryFresh=Boolean(affectedBays.length && exactReads.length===affectedBays.length && exactReads.every(result=>result.fresh) && safetyResult.fresh);
+  const telemetryAgeMinutes=exactReads.length===affectedBays.length && exactReads.length && exactReads.every(result=>Number.isFinite(result.age_minutes)) ? Math.max(...exactReads.map(result=>result.age_minutes)) : null;
 
-  const symptoms = safeJsonParse(incident.symptoms_json, []);
-  const checkNote = latestCheckExecution?.note || '';
-  const safetyResult = detectHazards({
-    text: `${incident.title} \n ${incident.description} \n ${checkNote}`,
-    symptoms,
-    telemetry,
-  });
-
-  const confidence =
-    incident.confidence !== null && incident.confidence !== undefined
-      ? Number(incident.confidence)
-      : 0.7;
+  const confidence=typeof incident.confidence==='number' && Number.isFinite(incident.confidence) ? incident.confidence : null;
 
   const escalationDecision = shouldEscalate({
     confidence,
@@ -92,6 +83,9 @@ export function runDiagnosticsStream(db, incident, latestCheckExecution = null) 
   if (escalationDecision.escalate) {
     recommendedNextState = 'ESCALATED';
     reason = escalationDecision.reasons.join(' ');
+  } else if (!telemetryFresh) {
+    recommendedNextState=incident.state==='VERIFYING' ? 'IN_REPAIR' : 'NEEDS_INFO';
+    reason='Fresh exact-scope simulated telemetry unavailable; human review required.';
   } else if (
     latestCheckExecution?.outcome === 'PASS' &&
     failedChecksCount === 0 &&
@@ -112,6 +106,7 @@ export function runDiagnosticsStream(db, incident, latestCheckExecution = null) 
 
   const outRes = generateDeterministicOutput({
     input: {},
+    outputSchema: DIAGNOSTICS_SCHEMA,
     fallbackBuilder: () => ({
       summary: reason,
       recommended_next_state: recommendedNextState,
@@ -131,11 +126,11 @@ export function runDiagnosticsStream(db, incident, latestCheckExecution = null) 
 
   const textSafety = validateAgentTextSafety(reason);
   const safetyVerdict = {
-    safe: !safetyResult.safetyLock && textSafety.safe,
+    safe: telemetryFresh && !escalationDecision.escalate && !safetyResult.safetyLock && textSafety.safe,
     flags: safetyResult.flags,
     safety_lock: safetyResult.safetyLock,
     text_violations: textSafety.violations,
-    gate: escalationDecision.escalate ? 'ESCALATE' : 'ALLOW_CONTINUE',
+    gate: escalationDecision.escalate ? 'ESCALATE' : telemetryFresh ? 'ALLOW_CONTINUE' : 'REVIEW_REQUIRED',
   };
 
   const durationMs = Date.now() - startMs;
@@ -181,4 +176,5 @@ export function runDiagnosticsStream(db, incident, latestCheckExecution = null) 
     safety_result: safetyResult,
     engine: outRes.engine,
   };
+  });
 }

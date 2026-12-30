@@ -5,14 +5,15 @@
  * and append-only hash-chained audit logging.
  */
 
-import { generateId, appendAuditEvent, withTransaction, verifyAuditChain, verifyAuditHistory, safeJsonParse } from '../db/database.js';
+import { generateId, appendAuditEvent, withTransaction, verifyAuditChain, verifyAuditHistory } from '../db/database.js';
 import { canTransition, assertTransition } from '../shared/state-machine.js';
 import { shouldEscalate } from '../domain/safety-gate.js';
-import { runTriageStream } from './streams/triage-stream.js';
+import { runTriageStream,persistTriageRun,markTriageAborted } from './streams/triage-stream.js';
 import { runDriverImpactStream } from './streams/driver-stream.js';
 import { runDiagnosticsStream } from './streams/diagnostics-stream.js';
 import { runEscalationStream } from './streams/escalation-stream.js';
 import { runVerificationStreamCore } from './streams/verification-stream.js';
+import { triageBasis,assertCurrentIncident,streamError } from './streams/boundary.js';
 
 function loadIncidentOrThrow(db, incidentId) {
   const incident = db.prepare('SELECT * FROM incidents WHERE id = ?').get(incidentId);
@@ -36,6 +37,8 @@ export async function runTriageOrchestration(
   if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw Object.assign(new Error('Audit integrity or semantic history check failed'),{statusCode:409,code:'AUDIT_CHAIN_INVALID'});
   let incident = loadIncidentOrThrow(db, incidentId);
   if (incident.state === 'CLOSED') throw Object.assign(new Error('Incident is terminal'),{statusCode:409,code:'TERMINAL_STATE'});
+  if (!['REPORTED','NEEDS_INFO','TRIAGING'].includes(incident.state)) throw streamError('STREAM_STATE_DENIED','Triage is not permitted in the current incident state.');
+  assertCurrentIncident(db,incident,['REPORTED','NEEDS_INFO','TRIAGING']);
   const nowIso = new Date().toISOString();
 
   // Move REPORTED / NEEDS_INFO -> TRIAGING when permitted
@@ -65,11 +68,13 @@ export async function runTriageOrchestration(
   }
 
   // 1. Triage stream
-  const triage = await runTriageStream(db, incident);
-  return withTransaction(db,()=>{
+  const basis=triageBasis(db,incident);
+  const triage = await runTriageStream(db, incident,{persist:false});
+  try { return withTransaction(db,()=>{
   const current=loadIncidentOrThrow(db,incidentId);
-  if (JSON.stringify(current)!==JSON.stringify(incident) || !verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw Object.assign(new Error('Incident revision or audit changed during triage'),{statusCode:409,code:'STALE_TRIAGE'});
-  const safetyResult = incident.safety_locked ? {hasHazard:true,safetyLock:true,flags:[...safeJsonParse(incident.safety_flags_json,[]),...triage.safety_result.flags]} : triage.safety_result;
+  if (JSON.stringify(current)!==JSON.stringify(incident) || triageBasis(db,current)!==basis || !verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw streamError('STALE_TRIAGE','Incident evidence, scoped telemetry, bay state, freshness or audit changed during triage.');
+  persistTriageRun(db,triage.agent_run);
+  const safetyResult=triage.safety_result;
   const telemetryData = triage.telemetry_result;
   const telemetry = telemetryData?.telemetry || null;
   const telemetryFresh = Boolean(telemetryData?.fresh);
@@ -151,11 +156,7 @@ export async function runTriageOrchestration(
         new Date().toISOString()
       );
     }
-  } else if (
-    !telemetryFresh &&
-    triage.output.missing_info_questions.length > 0 &&
-    triage.output.confidence < 0.72
-  ) {
+  } else if (!triage.guidance_allowed) {
     nextState = 'NEEDS_INFO';
   } else {
     nextState = 'GUIDED_CHECKS';
@@ -220,7 +221,7 @@ export async function runTriageOrchestration(
     payload: {
       engine: triage.engine,
       confidence: triage.output.confidence,
-      recommended_checks: triage.output.recommended_check_ids,
+      recommended_checks: safetyResult.safetyLock ? [] : triage.output.recommended_check_ids,
       safety_flags: safetyResult.flags.map((f) => f.code),
       escalated: escalationCheck.escalate,
       escalation_reasons: escalationCheck.reasons,
@@ -239,13 +240,14 @@ export async function runTriageOrchestration(
     next_state: finalState,
     safety_result: safetyResult,
   };
-  });
+  }); } catch(err) { markTriageAborted(db,triage.agent_run.id); throw err; }
 }
 
 /**
  * Evaluate guided check outcomes via the diagnostics stream + safety gate.
  */
 export function runDiagnosticsAfterCheck(db, incidentId, checkExecution) {
+  return withTransaction(db,()=>{
   const incident = loadIncidentOrThrow(db, incidentId);
   const diag = runDiagnosticsStream(db, incident, checkExecution);
 
@@ -265,6 +267,7 @@ export function runDiagnosticsAfterCheck(db, incidentId, checkExecution) {
     priority: diag.priority,
     safety_result: diag.safety_result,
   };
+  });
 }
 
 /**
@@ -277,6 +280,7 @@ export function runVerificationStream(
   { actorRole = 'agent', actorName = 'Verification Stream', mode = 'AUTO', note = '' } = {}
 ) {
   const incident = loadIncidentOrThrow(db, incidentId);
+  assertCurrentIncident(db,incident,['VERIFYING']);
   const result = runVerificationStreamCore(db, incident, {
     actorRole,
     actorName,

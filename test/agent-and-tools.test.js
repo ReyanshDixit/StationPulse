@@ -198,6 +198,10 @@ describe('Offline Deterministic Orchestrator', () => {
     try {
       const nowIso = new Date().toISOString();
       const incId = 'inc_orch_safe';
+      db.prepare(`INSERT INTO telemetry_snapshots
+        SELECT 'tel_exact_b2','STN-NCR-04','B2',mains_voltage_v,mains_frequency_hz,output_voltage_v,output_current_a,ambient_temp_c,pack_temp_c,error_code,network_status,observed_at,is_simulated
+        FROM telemetry_snapshots WHERE id='tel_seed_04'`).run();
+
       db.prepare(`
         INSERT INTO incidents (
           id, code, station_id, affected_bay_ids_json, category, severity, state,

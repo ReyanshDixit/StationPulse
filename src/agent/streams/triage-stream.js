@@ -7,18 +7,18 @@
 
 import { generateId, safeJsonParse } from '../../db/database.js';
 import {
-  detectHazards,
   validateRecommendedChecks,
   validateAgentTextSafety,
 } from '../../domain/safety-gate.js';
 import { generateStructuredOutput } from '../llm-adapter.js';
 import { invokeTool } from '../tools.js';
+import { assertCurrentIncident, scopedStreamSafety, triageBasis, streamError } from './boundary.js';
 
 function buildLikelyCauses({ category, telemetry, telemetryFresh, symptoms }) {
   const causes = [];
   const mainsV = telemetry?.mains_voltage_v;
   const packTemp = telemetry?.pack_temp_c;
-  const errCode = telemetry?.error_code;
+  const errCode = telemetry?.error_code ? 'recorded simulated error' : null;
   const outCurrent = telemetry?.output_current_a;
 
   if (category === 'THERMAL_ALERT' || (Number.isFinite(packTemp) && packTemp > 45)) {
@@ -45,7 +45,7 @@ function buildLikelyCauses({ category, telemetry, telemetryFresh, symptoms }) {
     causes.push({
       cause: 'Upstream distribution phase imbalance or loose supply feed',
       confidence: 0.22,
-      evidence: 'Check whether adjacent bays and kiosk display remain dark.',
+      evidence: 'Simulated adjacent bay and kiosk status may help distinguish the fault.',
     });
   } else if (category === 'CONNECTOR_ISSUE') {
     causes.push({
@@ -58,14 +58,14 @@ function buildLikelyCauses({ category, telemetry, telemetryFresh, symptoms }) {
     causes.push({
       cause: 'Pilot handshake pin timeout or single-pack BMS refusal',
       confidence: 0.26,
-      evidence: `Symptoms: ${symptoms.length ? symptoms.join(', ') : 'intermittent docking'}.`,
+      evidence: symptoms.length ? 'Reported symptoms are available for simulated review.' : 'Intermittent docking reported.',
     });
   } else if (category === 'BATTERY_NOT_CHARGING') {
     causes.push({
       cause: 'Faulty single battery pack BMS rejecting charge cycle',
       confidence: 0.48,
       evidence: telemetry
-        ? `Output ${telemetry.output_voltage_v}V / ${outCurrent}A; isolate with known-good pack.`
+        ? `Simulated output ${telemetry.output_voltage_v}V / ${outCurrent}A.`
         : 'Pack not charging; no fresh telemetry available.',
     });
     causes.push({
@@ -78,13 +78,13 @@ function buildLikelyCauses({ category, telemetry, telemetryFresh, symptoms }) {
       cause: '4G/LTE gateway signal loss or temporary SIM outage',
       confidence: 0.72,
       evidence: telemetry
-        ? `Network status: ${telemetry.network_status}, telemetry age fresh=${telemetryFresh}.`
+        ? `Network telemetry recorded, telemetry age fresh=${telemetryFresh}.`
         : 'No recent telemetry packets received from station gateway.',
     });
     causes.push({
       cause: 'Router power supply drop on telemetry rail',
       confidence: 0.18,
-      evidence: 'Verify external router LEDs and adjacent bay power.',
+      evidence: 'Simulated router status and adjacent bay telemetry may clarify the fault.',
     });
   } else {
     causes.push({
@@ -132,11 +132,10 @@ function computeConfidence({ category, telemetryFresh, hasTelemetry, safetyLock,
 }
 
 function buildMissingInfoQuestions({ safetyLock, category, telemetryFresh, hasPartnerInfo, affectedBays }) {
-  const bayLabel = affectedBays.length ? affectedBays.join(', ') : 'affected bay';
   if (safetyLock) {
     return [
-      `Confirm everyone is keeping >= 2m distance from ${bayLabel} and the distribution box.`,
-      'Confirm whether smoke, sparks, or odor are actively increasing.',
+      'Is a simulated safety escalation recorded?',
+      'Are simulated smoke, sparks or odor still reported?',
     ];
   }
 
@@ -147,19 +146,19 @@ function buildMissingInfoQuestions({ safetyLock, category, telemetryFresh, hasPa
   const questions = [];
   if (category === 'POWER_OUTAGE') {
     questions.push('Are adjacent bays and the main kiosk screen also dark?');
-    questions.push('Through the viewing window, is the main MCB/RCCB lever UP or DOWN?');
+    questions.push('What simulated power status is recorded?');
   } else if (category === 'THERMAL_ALERT') {
     questions.push('Is there any burnt odor, smoke, or visibly swollen battery casing?');
-    questions.push(`Are external vents around ${bayLabel} clear of obstruction?`);
+    questions.push('What simulated vent status is recorded?');
   } else if (category === 'NETWORK_OFFLINE') {
-    questions.push('What color are the external router Power, Signal, and Cloud LEDs?');
+    questions.push('What simulated router status is recorded?');
   } else {
-    questions.push(`What color/blink pattern is shown on ${bayLabel} front status LED?`);
+    questions.push('What simulated bay status LED pattern is recorded?');
     questions.push('Are adjacent bays charging normally right now?');
   }
 
   if (!telemetryFresh) {
-    questions.push('Telemetry is stale or missing — confirm current bay display status visually.');
+    questions.push('Telemetry is stale or missing — request a fresh simulated observation.');
   }
 
   return questions;
@@ -191,9 +190,11 @@ const TRIAGE_OUTPUT_SCHEMA = {
   },
 };
 
-export async function runTriageStream(db, incident, { agentRunId = generateId('run') } = {}) {
+export async function runTriageStream(db, incident, { agentRunId = generateId('run'), persist = true } = {}) {
+  assertCurrentIncident(db,incident,['TRIAGING']);
   const startMs = Date.now();
   const createdAt = new Date(startMs).toISOString();
+  const basis=triageBasis(db,incident);
   const affectedBays = safeJsonParse(incident.affected_bay_ids_json, []);
   const symptoms = safeJsonParse(incident.symptoms_json, []);
 
@@ -205,6 +206,7 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
     ) VALUES (?, ?, 'triage', 'deterministic-fallback', NULL, 'Running triage stream...', '{}', '{}', 0, ?)
   `).run(agentRunId, incident.id, createdAt);
 
+  try {
   // Gather partner-supplied info evidence to refine triage
   const partnerInfoRows = db
     .prepare(
@@ -213,42 +215,23 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
        ORDER BY created_at DESC LIMIT 5`
     )
     .all(incident.id);
-  const partnerInfoText = partnerInfoRows
-    .map((r) => `${r.summary} ${r.payload_json || ''}`)
-    .join(' ');
 
-  // Step 1: Read telemetry via bounded tool
-  const telToolRes = invokeTool(db, {
-    toolName: 'read_station_telemetry',
-    input: {
-      station_id: incident.station_id,
-      ...(affectedBays[0] ? { bay_id: affectedBays[0] } : {}),
-    },
-    incidentId: incident.id,
-    agentRunId,
+  const telemetryReads=affectedBays.map(bay=>invokeTool(db,{
+    toolName:'read_station_telemetry',input:{station_id:incident.station_id,bay_id:bay},
+    incidentId:incident.id,agentRunId,
+  }));
+  const exactReads=telemetryReads.filter(result=>result.ok && result.output?.bay_matched && result.output?.telemetry?.is_simulated===1).map(result=>result.output);
+  const telemetryData=exactReads[0] || null;
+  const telemetry=telemetryData?.telemetry || null;
+  const safetyResult=scopedStreamSafety(db,incident);
+  const telemetryFresh=Boolean(affectedBays.length && exactReads.length===affectedBays.length && exactReads.every(result=>result.fresh) && safetyResult.fresh);
+  const telemetryAgeMinutes=exactReads.length===affectedBays.length && exactReads.length && exactReads.every(result=>Number.isFinite(result.age_minutes))
+    ? Math.max(...exactReads.map(result=>result.age_minutes)) : null;
+  const checksToolRes=invokeTool(db,{
+    toolName:'get_approved_checks',input:{category:incident.category},incidentId:incident.id,agentRunId,
   });
-
-  const telemetryData = telToolRes.ok ? telToolRes.output : null;
-  const telemetry = telemetryData?.telemetry || null;
-  const telemetryFresh = Boolean(telemetryData?.fresh);
-  const telemetryAgeMinutes = telemetryData?.age_minutes ?? null;
-
-  // Step 2: Fetch approved non-invasive checks via bounded tool
-  const checksToolRes = invokeTool(db, {
-    toolName: 'get_approved_checks',
-    input: { category: incident.category },
-    incidentId: incident.id,
-    agentRunId,
-  });
-  const catalogChecks = checksToolRes.ok ? checksToolRes.output.checks : [];
-
-  // Step 3: Run deterministic Safety Gate outside LLM
-  const combinedText = `${incident.title} \n ${incident.description} \n ${partnerInfoText}`;
-  const safetyResult = detectHazards({
-    text: combinedText,
-    symptoms,
-    telemetry,
-  });
+  const catalogChecks=checksToolRes.ok ? checksToolRes.output.checks : [];
+  const guidanceAllowed=telemetryFresh && !safetyResult.safetyLock && checksToolRes.ok;
 
   const buildFallback = () => {
     const likelyCauses = buildLikelyCauses({
@@ -272,86 +255,61 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
       affectedBays,
     });
 
-    const candidateCheckIds = safetyResult.safetyLock
+    const candidateCheckIds = !guidanceAllowed
       ? []
       : catalogChecks.slice(0, 4).map((c) => c.id);
 
     const summary = safetyResult.safetyLock
-      ? `Safety lock triggered (${safetyResult.flags.map((f) => f.code).join(', ')}). Non-invasive partner checks blocked; escalating immediately for human review.`
-      : `Triaged ${incident.category} on ${affectedBays.join(', ') || incident.station_id} (telemetry fresh=${telemetryFresh}, confidence=${confidence.toFixed(2)}). Queued ${candidateCheckIds.length} approved non-invasive check(s).`;
+      ? 'Simulated safety lock triggered. Partner checks blocked; escalating for human review.'
+      : `Triaged simulated ${incident.category} (telemetry fresh=${telemetryFresh}, confidence=${confidence.toFixed(2)}). Queued ${candidateCheckIds.length} approved non-invasive check(s).`;
 
     return {
       summary,
       likely_causes: likelyCauses,
       confidence,
-      missing_info_questions: missingInfoQuestions,
+      missing_info_questions: guidanceAllowed || safetyResult.safetyLock ? missingInfoQuestions : ['Fresh exact-scope simulated telemetry or approved catalog unavailable. Request human review.'],
       recommended_check_ids: candidateCheckIds,
     };
   };
 
-  const llmRes = await generateStructuredOutput({
-    stream: 'triage',
-    prompt: 'Analyze the EV swap station fault report and telemetry. Select ONLY check IDs from approved_checks.',
-    input: {
-      incident_code: incident.code,
-      category: incident.category,
-      title: incident.title,
-      description: incident.description,
-      symptoms,
-      telemetry,
-      telemetry_fresh: telemetryFresh,
-      safety_flags: safetyResult.flags,
-      approved_checks: catalogChecks.map((c) => ({ id: c.id, title: c.title })),
-    },
-    fallbackBuilder: buildFallback,
-    outputSchema: TRIAGE_OUTPUT_SCHEMA,
+  const llmRes=await generateStructuredOutput({
+      stream:'triage',
+      input:{category:incident.category,telemetry_fresh:telemetryFresh},
+      fallbackBuilder:buildFallback,
+      outputSchema:TRIAGE_OUTPUT_SCHEMA,
   });
+  const current=db.prepare('SELECT * FROM incidents WHERE id=?').get(incident.id);
+  if(!current||JSON.stringify(current)!==JSON.stringify(incident)||triageBasis(db,current)!==basis) throw streamError('STALE_TRIAGE','Scoped incident evidence or freshness changed during triage.');
+  assertCurrentIncident(db,incident,['TRIAGING']);
 
-  // Strictly enforce allowlist and safety lock even after LLM output
-  const checkValidation = validateRecommendedChecks(llmRes.data.recommended_check_ids);
-  const safeCheckIds = safetyResult.safetyLock ? [] : checkValidation.approvedIds;
-  const textSafety = validateAgentTextSafety(llmRes.data.summary);
+  const local=buildFallback();
+  const checkValidation=validateRecommendedChecks(llmRes.data.recommended_check_ids);
+  const applicable=new Set(catalogChecks.map(check=>check.id));
+  const rejectedIds=[...checkValidation.rejectedIds,...checkValidation.approvedIds.filter(id=>!applicable.has(id))];
+  const safeCheckIds=guidanceAllowed ? local.recommended_check_ids.filter(id=>applicable.has(id)) : [];
+  const textSafety=validateAgentTextSafety(local.summary);
 
   const structuredOutput = {
     likely_causes: llmRes.data.likely_causes,
-    confidence: llmRes.data.confidence,
-    missing_info_questions: llmRes.data.missing_info_questions,
+    confidence: local.confidence,
+    missing_info_questions: local.missing_info_questions,
     recommended_check_ids: safeCheckIds,
-    rejected_check_ids: checkValidation.rejectedIds,
+    rejected_check_ids: rejectedIds,
     telemetry_fresh: telemetryFresh,
     telemetry_age_minutes: telemetryAgeMinutes,
     telemetry_id: telemetry?.id || null,
   };
 
   const safetyVerdict = {
-    safe: !safetyResult.safetyLock && textSafety.safe && checkValidation.valid,
+    safe: guidanceAllowed && textSafety.safe && rejectedIds.length===0,
     flags: safetyResult.flags,
     safety_lock: safetyResult.safetyLock,
     text_violations: textSafety.violations,
-    check_validation_ok: checkValidation.valid,
-    gate: safetyResult.safetyLock ? 'BLOCK_GUIDED_CHECKS_ESCALATE' : 'PASS',
+    check_validation_ok: rejectedIds.length===0,
+    gate: safetyResult.safetyLock ? 'BLOCK_GUIDED_CHECKS_ESCALATE' : guidanceAllowed ? 'PASS' : 'REVIEW_REQUIRED',
   };
 
   const durationMs = Date.now() - startMs;
-
-  db.prepare(`
-    UPDATE agent_runs
-    SET engine = ?,
-        confidence = ?,
-        summary = ?,
-        structured_output_json = ?,
-        safety_verdict_json = ?,
-        duration_ms = ?
-    WHERE id = ?
-  `).run(
-    llmRes.engine,
-    structuredOutput.confidence,
-    llmRes.data.summary,
-    JSON.stringify(structuredOutput),
-    JSON.stringify(safetyVerdict),
-    durationMs,
-    agentRunId
-  );
 
   const agentRun = {
     id: agentRunId,
@@ -359,18 +317,31 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
     stream: 'triage',
     engine: llmRes.engine,
     confidence: structuredOutput.confidence,
-    summary: llmRes.data.summary,
+    summary: local.summary,
     structured_output: structuredOutput,
     safety_verdict: safetyVerdict,
     duration_ms: durationMs,
     created_at: createdAt,
   };
 
+  if(persist) persistTriageRun(db,agentRun);
   return {
     agent_run: agentRun,
     output: structuredOutput,
     safety_result: safetyResult,
-    telemetry_result: telemetryData,
+    telemetry_result: telemetryData ? {...telemetryData,fresh:telemetryFresh,age_minutes:telemetryAgeMinutes} : null,
+    guidance_allowed: guidanceAllowed,
     engine: llmRes.engine,
   };
+  } catch(err) { markTriageAborted(db,agentRunId); throw err; }
+}
+
+export function persistTriageRun(db,run) {
+  db.prepare(`UPDATE agent_runs SET engine=?,confidence=?,summary=?,structured_output_json=?,safety_verdict_json=?,duration_ms=? WHERE id=?`)
+    .run(run.engine,run.confidence,run.summary,JSON.stringify(run.structured_output),JSON.stringify(run.safety_verdict),run.duration_ms,run.id);
+}
+
+export function markTriageAborted(db,runId) {
+  db.prepare(`UPDATE agent_runs SET confidence=NULL,summary='Triage aborted; current evidence requires a new review.',structured_output_json='{}',safety_verdict_json=? WHERE id=?`)
+    .run(JSON.stringify({safe:false,gate:'REVIEW_REQUIRED'}),runId);
 }
