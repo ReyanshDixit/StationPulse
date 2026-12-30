@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StationPulse — EV Swap Station Recovery &amp; Service Restoration</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='6' fill='%230A7B5C'/%3E%3Cpath d='M5.5 14.5H10L12.1 9.5L15.4 18.5L17.6 14.5H22.5' stroke='%23FFFFFF' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <a href="#ops" class="brand" id="brand-home" aria-label="StationPulse Operations Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect width="28" height="28" rx="6" fill="#0A7B5C" />
+            <rect x="6.5" y="6.5" width="15" height="15" rx="3" stroke="#FFFFFF" stroke-width="1.6" stroke-opacity="0.35" />
+            <path d="M5.5 14.5H10L12.1 9.5L15.4 18.5L17.6 14.5H22.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+        <span class="brand-copy">
+          <span class="brand-name">StationPulse</span>
+          <span class="brand-sub">Recovery Control</span>
+        </span>
+      </a>
+
+      <nav class="role-tabs" aria-label="Workspace roles">
+        <button type="button" class="role-tab is-active" data-role="ops">Operations</button>
+        <button type="button" class="role-tab" data-role="partner">Partner</button>
+        <button type="button" class="role-tab" data-role="tech">Technician</button>
+        <button type="button" class="role-tab" data-role="driver">Driver</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span class="status-chip status-chip--neutral" title="All telemetry, battery data, and dispatch actions are simulated locally with deterministic offline fallback">
+          <span class="dot dot--muted"></span>
+          <span>Simulated · Offline Fallback</span>
+        </span>
+        <button type="button" class="status-chip status-chip--audit" id="audit-badge-btn" title="Verify SHA-256 append-only audit hash chain">
+          <span class="dot dot--emerald" id="audit-badge-dot"></span>
+          <span id="audit-badge-text">Audit Chain …</span>
+        </button>
+        <button type="button" class="btn btn--ghost btn--sm" id="reset-demo-btn" title="Reset database to initial 3 demo scenarios">
+          Reset Demo
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app-view" class="app-main" aria-live="polite">
+    <div class="loading-panel">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Loading StationPulse control plane…</span>
+    </div>
+  </main>
+
+  <div id="modal-root" aria-live="assertive"></div>
+  <div id="toast-root" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

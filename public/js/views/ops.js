@@ -1,0 +1,604 @@
+import { api } from '../api.js';
+import {
+  CATEGORY_LABELS,
+  STATE_LABELS,
+  escapeHtml,
+  formatDateTime,
+  formatRelativeTime,
+  freshnessBadge,
+  getAffectedBays,
+  openModal,
+  renderErrorBanner,
+  renderLoading,
+  renderStationBayTiles,
+  severityBadge,
+  stateBadge,
+  stationStatusBadge,
+  toast,
+  truncHash,
+} from '../components.js';
+
+const SYMPTOM_OPTIONS = [
+  { id: 'no_current', label: 'No current' },
+  { id: 'amber_blink', label: 'Amber LED blink' },
+  { id: 'single_bay', label: 'Single bay only' },
+  { id: 'mains_trip', label: 'Mains breaker tripped' },
+  { id: 'burnt_odor', label: 'Burnt odor' },
+  { id: 'overheat', label: 'High temperature' },
+  { id: 'stalls_at_60_soc', label: 'Stalls near 60% SOC' },
+  { id: 'network_drop', label: 'Telemetry offline' },
+];
+
+export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', onCreated }) {
+  const stationOptions = stations
+    .map((s) => `<option value="${escapeHtml(s.id)}"${s.id === defaultStationId ? ' selected' : ''}>${escapeHtml(s.name)} (${escapeHtml(s.id)})</option>`)
+    .join('');
+
+  const buildBayCheckboxes = (stationId, checked = ['B2']) => {
+    const st = stations.find((s) => s.id === stationId) || stations[0];
+    const bays = st?.bays?.length ? st.bays.map((b) => b.bay_code || b.id?.split(':').pop()) : ['B1', 'B2', 'B3', 'B4'];
+    return bays
+      .map((code) => {
+        const isOn = checked.includes(code);
+        return `
+          <label class="chip-toggle${isOn ? ' is-checked' : ''}">
+            <input type="checkbox" name="bay_id" value="${escapeHtml(code)}"${isOn ? ' checked' : ''} />
+            <span class="mono">${escapeHtml(code)}</span>
+          </label>
+        `;
+      })
+      .join('');
+  };
+
+  const bodyHtml = `
+    <div id="fault-modal-error"></div>
+    <div class="preset-row">
+      <span class="preset-row__label">Quick-fill presets:</span>
+      <button type="button" class="btn btn--xs" data-preset="normal">Normal Charger Fault</button>
+      <button type="button" class="btn btn--xs" data-preset="duplicate">Duplicate of INC-1001</button>
+      <button type="button" class="btn btn--xs btn--danger-outline" data-preset="hazard">Unsafe Burnt Odor Hazard</button>
+    </div>
+
+    <form id="new-fault-form" class="form-grid">
+      <div class="form-field">
+        <label class="form-label" for="nf-station">Station</label>
+        <select class="select" id="nf-station" name="station_id" required>${stationOptions}</select>
+      </div>
+      <div class="form-field">
+        <label class="form-label" for="nf-category">Fault Category</label>
+        <select class="select" id="nf-category" name="category" required>
+          ${Object.entries(CATEGORY_LABELS)
+            .map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(v)}</option>`)
+            .join('')}
+        </select>
+      </div>
+
+      <div class="form-field form-field--full">
+        <span class="form-label">Affected Bays (select at least one)</span>
+        <div class="chip-select-row" id="nf-bays">${buildBayCheckboxes(defaultStationId, ['B3'])}</div>
+      </div>
+
+      <div class="form-field form-field--full">
+        <label class="form-label" for="nf-title">Fault Title</label>
+        <input class="input" id="nf-title" name="title" type="text" required minlength="5" maxlength="140" placeholder="e.g., Bay B3 charger indicator dark after swap" />
+      </div>
+
+      <div class="form-field form-field--full">
+        <label class="form-label" for="nf-desc">Description</label>
+        <textarea class="textarea" id="nf-desc" name="description" required minlength="5" maxlength="2000" placeholder="Describe observed LEDs, error codes, adjacent bay status, and any unusual heat/odor/damage…"></textarea>
+      </div>
+
+      <div class="form-field">
+        <label class="form-label" for="nf-severity">Initial Severity</label>
+        <select class="select" id="nf-severity" name="severity">
+          <option value="LOW">LOW</option>
+          <option value="MEDIUM" selected>MEDIUM</option>
+          <option value="HIGH">HIGH</option>
+          <option value="CRITICAL">CRITICAL</option>
+        </select>
+      </div>
+
+      <div class="form-field">
+        <label class="form-label" for="nf-role">Reporter Role</label>
+        <select class="select" id="nf-role" name="reporter_role">
+          <option value="ops">Operations</option>
+          <option value="partner" selected>Station Partner</option>
+          <option value="technician">Technician</option>
+          <option value="driver">Driver</option>
+        </select>
+      </div>
+
+      <div class="form-field form-field--full">
+        <label class="form-label" for="nf-reporter">Reporter Name</label>
+        <input class="input" id="nf-reporter" name="reporter_name" type="text" required minlength="2" maxlength="80" value="Rajesh Kumar" />
+      </div>
+
+      <div class="form-field form-field--full">
+        <span class="form-label">Observed Symptoms</span>
+        <div class="chip-select-row" id="nf-symptoms">
+          ${SYMPTOM_OPTIONS.map(
+            (s) => `
+            <label class="chip-toggle">
+              <input type="checkbox" name="symptom" value="${escapeHtml(s.id)}" />
+              <span>${escapeHtml(s.label)}</span>
+            </label>
+          `
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="form-field form-field--full">
+        <label class="checkbox-row">
+          <input type="checkbox" id="nf-force-new" name="force_new" />
+          <span><strong>Force new incident</strong> (bypass 2-hour duplicate detection window)</span>
+        </label>
+        <input class="input" id="nf-force-reason" name="force_reason" type="text" maxlength="300" placeholder="Optional reason for bypassing deduplication…" style="display:none;margin-top:4px;" />
+      </div>
+    </form>
+  `;
+
+  const footerHtml = `
+    <button type="button" class="btn" data-modal-close>Cancel</button>
+    <button type="submit" form="new-fault-form" class="btn btn--primary" id="nf-submit-btn">Submit Fault Report</button>
+  `;
+
+  const modal = openModal({ title: 'Report Station Fault', bodyHtml, footerHtml });
+  const form = modal.root.querySelector('#new-fault-form');
+  const errBox = modal.root.querySelector('#fault-modal-error');
+  const baysWrap = modal.root.querySelector('#nf-bays');
+  const forceCb = modal.root.querySelector('#nf-force-new');
+  const forceReason = modal.root.querySelector('#nf-force-reason');
+
+  const wireChipToggles = (container) => {
+    container.querySelectorAll('.chip-toggle input').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        inp.closest('.chip-toggle')?.classList.toggle('is-checked', inp.checked);
+      });
+    });
+  };
+  wireChipToggles(modal.root);
+
+  forceCb?.addEventListener('change', () => {
+    if (forceReason) forceReason.style.display = forceCb.checked ? 'block' : 'none';
+  });
+
+  const setStationAndBays = (stationId, bays) => {
+    form.station_id.value = stationId;
+    baysWrap.innerHTML = buildBayCheckboxes(stationId, bays);
+    wireChipToggles(baysWrap);
+  };
+
+  const setSymptoms = (ids) => {
+    form.querySelectorAll('input[name="symptom"]').forEach((inp) => {
+      inp.checked = ids.includes(inp.value);
+      inp.closest('.chip-toggle')?.classList.toggle('is-checked', inp.checked);
+    });
+  };
+
+  form.station_id.addEventListener('change', () => {
+    baysWrap.innerHTML = buildBayCheckboxes(form.station_id.value, ['B1']);
+    wireChipToggles(baysWrap);
+  });
+
+  modal.root.querySelectorAll('[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = btn.getAttribute('data-preset');
+      errBox.innerHTML = '';
+      if (p === 'normal') {
+        setStationAndBays('STN-NCR-04', ['B3']);
+        form.category.value = 'CHARGER_FAULT';
+        form.severity.value = 'MEDIUM';
+        form.title.value = 'Bay B3 charger blinking amber with no charge current';
+        form.description.value = 'Partner reports Bay B3 front LED blinking amber after swap. Adjacent bays are online and cool. No smoke, burning smell, or visible damage.';
+        form.reporter_role.value = 'partner';
+        form.reporter_name.value = 'Meena Gupta';
+        form.force_new.checked = false;
+        forceReason.style.display = 'none';
+        setSymptoms(['no_current', 'amber_blink', 'single_bay']);
+      } else if (p === 'duplicate') {
+        setStationAndBays('STN-NCR-01', ['B2']);
+        form.category.value = 'CONNECTOR_ISSUE';
+        form.severity.value = 'MEDIUM';
+        form.title.value = 'Bay B2 still not charging pack';
+        form.description.value = 'Second report for Sector 18 Hub Bay B2 not drawing charge current. Pack SOC remains stuck and amber LED blinks.';
+        form.reporter_role.value = 'driver';
+        form.reporter_name.value = 'Karan Malhotra';
+        form.force_new.checked = false;
+        forceReason.style.display = 'none';
+        setSymptoms(['no_current', 'amber_blink']);
+      } else if (p === 'hazard') {
+        setStationAndBays('STN-NCR-05', ['B2']);
+        form.category.value = 'THERMAL_ALERT';
+        form.severity.value = 'CRITICAL';
+        form.title.value = 'Burnt odor and smoke wisps from Bay B2 charger';
+        form.description.value = 'Partner noticed sharp burnt plastic odor and faint smoke near Bay B2 charging dock after a breaker trip. Everyone stepped back 2m immediately.';
+        form.reporter_role.value = 'partner';
+        form.reporter_name.value = 'Rohan Sharma';
+        form.force_new.checked = false;
+        forceReason.style.display = 'none';
+        setSymptoms(['burnt_odor', 'mains_trip', 'overheat']);
+      }
+      toast('Preset loaded into form.', { type: 'info', durationMs: 2200 });
+    });
+  });
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.innerHTML = '';
+    const bayIds = [...form.querySelectorAll('input[name="bay_id"]:checked')].map((i) => i.value);
+    if (!bayIds.length) {
+      errBox.innerHTML = renderErrorBanner('Please select at least one affected bay.', 'Validation Error');
+      return;
+    }
+    const symptoms = [...form.querySelectorAll('input[name="symptom"]:checked')].map((i) => i.value);
+    const payload = {
+      station_id: form.station_id.value,
+      affected_bay_ids: bayIds,
+      category: form.category.value,
+      severity: form.severity.value,
+      title: form.title.value.trim(),
+      description: form.description.value.trim(),
+      reporter_role: form.reporter_role.value,
+      reporter_name: form.reporter_name.value.trim(),
+      symptoms,
+    };
+    if (form.force_new.checked) {
+      payload.force_new = true;
+      if (form.force_reason.value.trim()) payload.force_reason = form.force_reason.value.trim();
+    }
+
+    const submitBtn = modal.root.querySelector('#nf-submit-btn');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Submitting…';
+    try {
+      const result = await api.createIncident(payload);
+      modal.close();
+      if (result.duplicate) {
+        toast(`Deduplicated into existing ${result.incident.code} (duplicate count incremented).`, { type: 'warn', durationMs: 6000 });
+      } else if (result.incident?.safety_locked) {
+        toast(`${result.incident.code} created & SAFETY LOCKED — escalated for human ops approval.`, { type: 'error', durationMs: 6500 });
+      } else {
+        toast(`${result.incident.code} created and triaged (${STATE_LABELS[result.incident.state] || result.incident.state}).`, { type: 'success' });
+      }
+      if (onCreated) onCreated(result);
+    } catch (err) {
+      errBox.innerHTML = renderErrorBanner(err, 'Could not submit fault report');
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Submit Fault Report';
+    }
+  });
+}
+
+export async function renderOpsView(container, ctx) {
+  container.classList.remove('app-main--narrow');
+  container.innerHTML = renderLoading('Loading operations control plane…');
+
+  let stateFilter = '';
+  let auditVerifyResult = null;
+  let lastError = null;
+
+  async function loadAndRender() {
+    try {
+      const [dashboard, auditRes] = await Promise.all([
+        api.getDashboard(),
+        api.getAudit({ limit: 25 }),
+      ]);
+      ctx.updateAuditBadge(auditRes.chain_status || dashboard.audit_summary);
+      draw(dashboard, auditRes);
+    } catch (err) {
+      container.innerHTML = `
+        <div class="section-stack">
+          ${renderErrorBanner(err, 'Operations dashboard failed to load')}
+          <div><button type="button" class="btn btn--primary" id="ops-retry-btn">Retry</button></div>
+        </div>
+      `;
+      container.querySelector('#ops-retry-btn')?.addEventListener('click', loadAndRender);
+    }
+  }
+
+  function draw(dashboard, auditRes) {
+    const k = dashboard.kpis || {};
+    const stations = dashboard.stations || [];
+    const allIncidents = dashboard.incidents || [];
+    const incidents = stateFilter ? allIncidents.filter((i) => i.state === stateFilter) : allIncidents;
+    const auditEvents = auditRes.events || auditRes.items || auditRes || [];
+    const chainStatus = auditVerifyResult || auditRes.chain_status || dashboard.audit_summary || {};
+    const chainValid = chainStatus.valid !== false;
+
+    const kpiHtml = `
+      <div class="kpi-strip" aria-label="Simulated operations KPIs">
+        <div class="kpi-cell">
+          <span class="kpi-label">Active Incidents</span>
+          <span class="kpi-value${k.active_incidents > 0 ? ' kpi-value--caution' : ''}">${escapeHtml(k.active_incidents ?? 0)}</span>
+          <span class="kpi-foot">${escapeHtml(k.critical_escalated ?? 0)} critical / escalated</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">Unavailable Bays</span>
+          <span class="kpi-value${k.unavailable_bays > 0 ? ' kpi-value--danger' : ''}">${escapeHtml(k.unavailable_bays ?? 0)}<span class="muted" style="font-size:15px;"> / ${escapeHtml(k.total_bays ?? 0)}</span></span>
+          <span class="kpi-foot">Simulated bay status</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">Sim Swaps/hr Impact</span>
+          <span class="kpi-value">${escapeHtml(k.sim_affected_swaps_per_hour ?? 0)}</span>
+          <span class="kpi-foot">Simulated capacity lost</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">Avg Sim TTR</span>
+          <span class="kpi-value kpi-value--accent">${k.avg_sim_ttr_min !== null && k.avg_sim_ttr_min !== undefined ? `${escapeHtml(Number(k.avg_sim_ttr_min).toFixed(1))}m` : '—'}</span>
+          <span class="kpi-foot">Simulated restoration time</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">Gate-Blocked Cases</span>
+          <span class="kpi-value${k.gate_blocked_incidents > 0 ? ' kpi-value--danger' : ''}">${escapeHtml(k.gate_blocked_incidents ?? 0)}</span>
+          <span class="kpi-foot">Held open by safety/verify gate</span>
+        </div>
+      </div>
+    `;
+
+    const incidentRows = incidents.length
+      ? incidents
+          .map((inc) => {
+            const bays = getAffectedBays(inc);
+            const locked = Boolean(inc.safety_locked);
+            const dupCount = Number(inc.duplicate_count || 0);
+            return `
+              <tr class="is-clickable${locked ? ' is-locked' : ''}" data-open-incident="${escapeHtml(inc.id || inc.code)}">
+                <td>
+                  <div class="row-gap">
+                    <span class="mono fw-700">${escapeHtml(inc.code)}</span>
+                    ${locked ? '<span class="badge badge--danger badge--mono">SAFETY LOCK</span>' : ''}
+                    ${dupCount > 0 ? `<span class="badge badge--amber badge--mono">+${dupCount} dup</span>` : ''}
+                  </div>
+                  <div class="cell-secondary">${escapeHtml(formatRelativeTime(inc.updated_at || inc.created_at))}</div>
+                </td>
+                <td>
+                  <div class="cell-primary">${escapeHtml(inc.title)}</div>
+                  <div class="cell-secondary">${escapeHtml(inc.station_name || inc.station_id)} · <span class="mono">${escapeHtml(CATEGORY_LABELS[inc.category] || inc.category)}</span></div>
+                </td>
+                <td>${stateBadge(inc.state)}</td>
+                <td>${severityBadge(inc.severity)}</td>
+                <td>
+                  <div class="mono fw-600">${escapeHtml(bays.join(', ') || '—')}</div>
+                  <div class="cell-secondary tabular">${escapeHtml(inc.affected_capacity_slots ?? bays.length * 4)} swaps/hr sim</div>
+                </td>
+                <td style="text-align:right;">
+                  <button type="button" class="btn btn--xs" data-open-incident="${escapeHtml(inc.id || inc.code)}">Open</button>
+                </td>
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="6"><div class="empty-state">No incidents match this filter.</div></td></tr>`;
+
+    const stationCards = stations
+      .map((st) => {
+        const fresh = st.telemetry_fresh !== false;
+        return `
+          <div class="station-card">
+            <div class="station-card__head">
+              <div>
+                <div class="station-card__name">${escapeHtml(st.name)}</div>
+                <div class="station-card__id">${escapeHtml(st.id)} · ${escapeHtml(st.area || '')}</div>
+              </div>
+              ${stationStatusBadge(st.status)}
+            </div>
+            <div class="bay-row">${renderStationBayTiles(st.bays || [])}</div>
+            <div class="station-card__foot">
+              <span>${freshnessBadge(fresh, st.telemetry_age_minutes)}</span>
+              <span class="mono">${escapeHtml(st.ready_batteries_count ?? 0)} ready packs</span>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const incidentCodeById = new Map(allIncidents.map((i) => [i.id, i.code]));
+    const auditRows = (Array.isArray(auditEvents) ? auditEvents : [])
+      .slice(0, 25)
+      .map(
+        (ev) => {
+          const incLabel = ev.incident_code || (ev.incident_id ? incidentCodeById.get(ev.incident_id) || ev.incident_id : '—');
+          return `
+        <tr>
+          <td class="mono muted">#${escapeHtml(ev.seq)}</td>
+          <td><span class="badge badge--neutral badge--mono">${escapeHtml(ev.event_type)}</span></td>
+          <td class="mono text-xs">${ev.from_state || ev.to_state ? `${escapeHtml(ev.from_state || '∅')} → ${escapeHtml(ev.to_state || '∅')}` : '—'}</td>
+          <td>
+            <div class="text-sm fw-600">${escapeHtml(ev.actor_name)}</div>
+            <div class="text-xs muted">${escapeHtml(ev.actor_role)}</div>
+          </td>
+          <td class="mono text-xs">${ev.incident_id ? `<span title="${escapeHtml(ev.incident_id)}">${escapeHtml(incLabel)}</span>` : '—'}</td>
+          <td class="hash-trunc" title="${escapeHtml(ev.prev_hash)}">${escapeHtml(truncHash(ev.prev_hash, 9))}</td>
+          <td class="hash-trunc" title="${escapeHtml(ev.event_hash)}">${escapeHtml(truncHash(ev.event_hash, 9))}</td>
+          <td class="text-xs muted mono">${escapeHtml(formatDateTime(ev.created_at))}</td>
+        </tr>
+      `;
+        }
+      )
+      .join('');
+
+    container.innerHTML = `
+      <div class="section-stack">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Operations Recovery Control</h1>
+            <p class="page-subtitle">Deterministic incident triage, safety locks, closure gates, and hash-chained audit trail across Delhi NCR swap stations. All KPIs are simulated.</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn" id="ops-refresh-btn">Refresh</button>
+            <button type="button" class="btn btn--primary" id="ops-new-fault-btn">+ New Fault Report</button>
+          </div>
+        </div>
+
+        ${lastError ? renderErrorBanner(lastError) : ''}
+        ${kpiHtml}
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Incident Queue <span class="badge badge--neutral badge--mono">${incidents.length}</span></h2>
+            <div class="row-gap">
+              <label class="text-xs muted fw-600" for="ops-state-filter">State</label>
+              <select class="select" id="ops-state-filter" style="width:auto;padding:5px 8px;font-size:12px;">
+                <option value="">All states (${allIncidents.length})</option>
+                ${Object.entries(STATE_LABELS)
+                  .map(([k, v]) => `<option value="${escapeHtml(k)}"${stateFilter === k ? ' selected' : ''}>${escapeHtml(v)}</option>`)
+                  .join('')}
+              </select>
+            </div>
+          </div>
+          <div class="panel-body panel-body--flush">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Incident</th>
+                    <th>Summary &amp; Station</th>
+                    <th>State</th>
+                    <th>Severity</th>
+                    <th>Affected Bays</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>${incidentRows}</tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Station Health Overview <span class="badge badge--neutral">Simulated</span></h2>
+            <form id="ops-sim-tel-form" class="inline-toolbar">
+              <select class="select" name="station_id" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Station for simulated telemetry">
+                ${stations.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} — ${escapeHtml(s.name)}</option>`).join('')}
+              </select>
+              <select class="select" name="bay_id" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Bay for simulated telemetry">
+                <option value="B1">Bay B1</option>
+                <option value="B2">Bay B2</option>
+                <option value="B3">Bay B3</option>
+                <option value="B4">Bay B4</option>
+              </select>
+              <select class="select" name="preset" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Telemetry preset">
+                <option value="HEALTHY">HEALTHY</option>
+                <option value="FAULT_CONNECTOR">FAULT_CONNECTOR</option>
+                <option value="POWER_OUTAGE">POWER_OUTAGE</option>
+                <option value="THERMAL_SPIKE">THERMAL_SPIKE</option>
+                <option value="STALE">STALE (old timestamp)</option>
+              </select>
+              <button type="submit" class="btn btn--sm">Simulate Telemetry</button>
+            </form>
+          </div>
+          <div class="panel-body">
+            <div class="grid-stations">${stationCards}</div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div class="row-gap">
+              <h2 class="panel-title">Append-Only Audit Trail</h2>
+              <span class="badge ${chainValid ? 'badge--emerald' : 'badge--danger'} badge--mono">
+                ${chainValid ? 'SHA-256 Chain Valid' : 'Chain Broken'} · ${escapeHtml(chainStatus.total_events ?? auditEvents.length)} events
+              </span>
+            </div>
+            <button type="button" class="btn btn--sm" id="ops-verify-audit-btn">Verify Hash Chain</button>
+          </div>
+          ${
+            auditVerifyResult
+              ? `<div style="padding:10px 18px;border-bottom:1px solid var(--border);background:${auditVerifyResult.valid ? 'var(--accent-soft)' : 'var(--danger-soft)'};font-size:12.5px;">
+                  <strong>${auditVerifyResult.valid ? 'Verified intact:' : 'Verification failed:'}</strong>
+                  ${auditVerifyResult.valid ? `All ${escapeHtml(auditVerifyResult.total_events)} events match SHA-256 chain. Head: <span class="mono">${escapeHtml(truncHash(auditVerifyResult.head_hash, 18))}</span>` : escapeHtml(auditVerifyResult.reason || 'Hash mismatch')}
+                </div>`
+              : ''
+          }
+          <div class="panel-body panel-body--flush">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Seq</th>
+                    <th>Event Type</th>
+                    <th>Transition</th>
+                    <th>Actor</th>
+                    <th>Incident</th>
+                    <th>Prev Hash</th>
+                    <th>Event Hash</th>
+                    <th>Time</th>
+                  </tr>
+                </thead>
+                <tbody>${auditRows || '<tr><td colspan="8"><div class="empty-state">No audit events recorded yet.</div></td></tr>'}</tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    container.querySelector('#ops-refresh-btn')?.addEventListener('click', () => {
+      lastError = null;
+      loadAndRender();
+    });
+
+    container.querySelector('#ops-new-fault-btn')?.addEventListener('click', () => {
+      openNewFaultModal({
+        stations,
+        onCreated: (res) => {
+          loadAndRender();
+          if (res?.incident && !res.duplicate) {
+            ctx.openIncident(res.incident.id || res.incident.code);
+          }
+        },
+      });
+    });
+
+    container.querySelector('#ops-state-filter')?.addEventListener('change', (e) => {
+      stateFilter = e.target.value;
+      draw(dashboard, auditRes);
+    });
+
+    container.querySelectorAll('[data-open-incident]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = el.getAttribute('data-open-incident');
+        if (id) ctx.openIncident(id);
+      });
+    });
+
+    container.querySelector('#ops-sim-tel-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      lastError = null;
+      const fd = new FormData(e.target);
+      const preset = fd.get('preset');
+      const payload = {
+        station_id: fd.get('station_id'),
+        bay_id: fd.get('bay_id'),
+        preset,
+        ...(preset === 'STALE' ? { age_minutes: 32 } : { age_minutes: 0 }),
+      };
+      try {
+        await api.simulateTelemetry(payload);
+        toast(`Simulated ${preset} telemetry pushed for ${payload.station_id}:${payload.bay_id}.`, { type: preset === 'STALE' ? 'warn' : 'success' });
+        await loadAndRender();
+      } catch (err) {
+        lastError = err;
+        draw(dashboard, auditRes);
+      }
+    });
+
+    container.querySelector('#ops-verify-audit-btn')?.addEventListener('click', async () => {
+      try {
+        const res = await api.verifyAudit();
+        auditVerifyResult = res;
+        ctx.updateAuditBadge(res);
+        toast(res.valid ? `Audit chain verified (${res.total_events} events intact).` : `Audit chain INVALID: ${res.reason}`, {
+          type: res.valid ? 'success' : 'error',
+        });
+        draw(dashboard, auditRes);
+      } catch (err) {
+        toast(err.message, { type: 'error' });
+      }
+    });
+  }
+
+  await loadAndRender();
+}
