@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { CONFIG } from '../config.js';
-import { handleApiRequest, sendError } from './routes.js';
+import { handleApiRequest, sendJson, createApiMutationStore } from './routes.js';
+import {
+  applySecurityHeaders, createRateLimiter, createApiAdmission, HTTP_LIMITS, parseRequestTarget,
+  perimeterError, validateLocalRequest,
+} from './perimeter.js';
+import { createGenerationManager } from './generation.js';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -20,154 +27,192 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-function applyCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+function pathStat(root, relative, indexAllowed = true) {
+  let file = root;
+  let stat;
+  for (const part of relative.split('/').filter(Boolean)) {
+    file = path.join(file, part);
+    try { stat = fs.lstatSync(file); } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+      throw err;
+    }
+    if (stat.isSymbolicLink()) throw perimeterError(403, 'PATH_DENIED', 'Invalid path.');
+  }
+  if (!stat) return null;
+  if (stat.isDirectory()) return indexAllowed ? pathStat(root, path.relative(root, path.join(file, 'index.html')).split(path.sep).join('/'), false) : null;
+  if (!stat.isFile()) return null;
+  return file;
 }
 
 function serveStaticFile(req, res, publicDir, pathname) {
-  const safePublicDir = path.resolve(publicDir);
-  let decodedPath;
+  let descriptor;
   try {
-    decodedPath = decodeURIComponent(pathname);
-  } catch {
-    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Bad Request');
-    return;
-  }
-
-  // Normalize and prevent path traversal outside publicDir
-  const requestedRelative = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
-  if (requestedRelative.includes('\0')) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Forbidden');
-    return;
-  }
-
-  let resolvedPath = path.resolve(safePublicDir, requestedRelative);
-  if (resolvedPath !== safePublicDir && !resolvedPath.startsWith(safePublicDir + path.sep)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Forbidden');
-    return;
-  }
-
-  let stat = null;
-  try {
-    stat = fs.statSync(resolvedPath);
-  } catch {
-    stat = null;
-  }
-
-  if (stat && stat.isDirectory()) {
-    resolvedPath = path.join(resolvedPath, 'index.html');
-    try {
-      stat = fs.statSync(resolvedPath);
-    } catch {
-      stat = null;
+    const root = fs.realpathSync(publicDir);
+    const decoded = decodeURIComponent(pathname);
+    const relative = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+    let filename = pathStat(root, relative);
+    if (!filename && !path.extname(relative)) filename = pathStat(root, 'index.html');
+    if (!filename) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
     }
-  }
-
-  // SPA fallback for non-/api/ GET/HEAD routes without an existing file
-  if (!stat || !stat.isFile()) {
-    const ext = path.extname(requestedRelative);
-    if (!ext) {
-      const indexPath = path.join(safePublicDir, 'index.html');
-      try {
-        const indexStat = fs.statSync(indexPath);
-        if (indexStat.isFile()) {
-          resolvedPath = indexPath;
-          stat = indexStat;
-        }
-      } catch {
-        stat = null;
-      }
+    const canonical = fs.realpathSync(filename);
+    if (!canonical.startsWith(root + path.sep) || canonical !== filename) {
+      throw perimeterError(403, 'PATH_DENIED', 'Invalid path.');
     }
-  }
-
-  if (!stat || !stat.isFile()) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not Found');
-    return;
-  }
-
-  const ext = path.extname(resolvedPath).toLowerCase();
-  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-  const cacheControl = ext === '.html' ? 'no-cache' : 'public, max-age=300';
-
-  res.writeHead(200, {
-    'Content-Type': contentType,
-    'Content-Length': stat.size,
-    'Cache-Control': cacheControl,
-  });
-
-  if ((req.method || 'GET').toUpperCase() === 'HEAD') {
-    res.end();
-    return;
-  }
-
-  const stream = fs.createReadStream(resolvedPath);
-  stream.on('error', () => {
-    if (!res.headersSent) {
-      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    descriptor = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    const stat = fs.fstatSync(descriptor);
+    const checked = fs.lstatSync(filename);
+    if (!stat.isFile() || checked.isSymbolicLink() || stat.dev !== checked.dev || stat.ino !== checked.ino ||
+      fs.realpathSync(filename) !== canonical) {
+      throw perimeterError(403, 'PATH_DENIED', 'Invalid path.');
     }
-    res.end('Internal Server Error');
-  });
-  stream.pipe(res);
-}
-
-/**
- * Create a Node http.Server request listener wired to the provided SQLite DatabaseSync handle.
- */
-export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR } = {}) {
-  if (!db) {
-    throw new Error('createApp requires a valid SQLite database instance ({ db }).');
-  }
-
-  return (req, res) => {
-    applyCorsHeaders(res);
-
-    const method = (req.method || 'GET').toUpperCase();
-    if (method === 'OPTIONS') {
-      res.writeHead(204);
+    const ext = path.extname(filename).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
+    });
+    if (req.method === 'HEAD') {
+      fs.closeSync(descriptor);
+      descriptor = undefined;
       res.end();
       return;
     }
+    const stream = fs.createReadStream(filename, { fd: descriptor, autoClose: true });
+    descriptor = undefined;
+    stream.on('error', () => res.destroy());
+    res.once('close', () => stream.destroy());
+    stream.pipe(res);
+  } catch (err) {
+    if (descriptor !== undefined) { try { fs.closeSync(descriptor); } catch {} }
+    if (!res.headersSent) {
+      const denied = err?.statusCode === 403 || err?.code === 'ELOOP';
+      res.writeHead(denied ? 403 : 500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(denied ? 'Forbidden' : 'Internal Server Error');
+    } else res.destroy();
+  }
+}
 
+function responseError(res, error) {
+  if (res.headersSent) {
+    if (!res.writableEnded) res.end();
+    return;
+  }
+  const safe = error?.perimeterSafe === true && Number.isInteger(error.statusCode) && error.statusCode >= 400 && error.statusCode <= 599
+    ? error : perimeterError(500, 'INTERNAL_ERROR', 'An unexpected error occurred.');
+  sendJson(res, safe.statusCode, { ok: false, error: { code: safe.code, message: safe.message } });
+}
+
+function rejectRequest(res, error) {
+  res.setHeader('Connection', 'close');
+  responseError(res, error);
+}
+
+function handleOptions(req, res, origin) {
+  const method = req.headers['access-control-request-method'];
+  const names = (req.headers['access-control-request-headers'] || '').toLowerCase().split(',').map((v) => v.trim()).filter(Boolean);
+  if ((method && !['GET', 'HEAD', 'POST'].includes(method)) ||
+    names.some((name) => !['content-type', 'idempotency-key', 'x-request-id', 'x-correlation-id'].includes(name))) {
+    throw perimeterError(403, 'PREFLIGHT_DENIED', 'Unsupported preflight.');
+  }
+  if (req.headers.origin === origin) {
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-Request-ID, X-Correlation-ID');
+  }
+  res.writeHead(204);
+  res.end();
+}
+
+export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerationChange, logger = (line) => console.log(line) } = {}) {
+  if (!db) throw new Error('createApp requires a valid SQLite database instance ({ db }).');
+  const generation = createGenerationManager({ db, dbPath, onGenerationChange });
+  const limit = createRateLimiter();
+  const idempotencyStore = createApiMutationStore();
+  const admission = createApiAdmission();
+  const listener = (req, res) => {
+    const requestId = randomUUID();
+    const start = performance.now();
+    const method = (req.method || 'GET').toUpperCase();
+    let kind = 'rejected';
+    let logged = false;
+    function log(outcome) {
+      if (logged) return;
+      logged = true;
+      try {
+        logger(JSON.stringify({
+          event: 'http_request', request_id: requestId, correlation_id: requestId,
+          method: ['GET', 'HEAD', 'POST', 'OPTIONS', 'PUT', 'PATCH', 'DELETE'].includes(method) ? method : 'OTHER',
+          route_kind: kind, status: res.statusCode, outcome,
+          duration_ms: Math.round((performance.now() - start) * 100) / 100,
+        }));
+      } catch {}
+    }
+    res.once('finish', () => log('complete'));
+    res.once('close', () => log('aborted'));
+    applySecurityHeaders(res, requestId);
     let url;
+    let origin;
     try {
-      const host = req.headers?.host || `${CONFIG.HOST}:${CONFIG.PORT}`;
-      url = new URL(req.url || '/', `http://${host}`);
-    } catch {
-      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: { code: 'BAD_URL', message: 'Invalid request URL.' } }));
-      return;
-    }
-
-    const rawPath = (req.url || '/').split('?')[0];
-    if (/(?:^|\/)(?:\.\.|%2e%2e)(?:\/|$)/i.test(rawPath) || /%2f/i.test(rawPath) || rawPath.includes('\\') || /%5c/i.test(rawPath)) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Forbidden');
-      return;
-    }
-
-    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      Promise.resolve(handleApiRequest(req, res, { db, url })).catch((err) => {
-        if (!res.headersSent) {
-          sendError(res, err);
-        } else {
-          res.end();
+      origin = validateLocalRequest(req);
+      url = parseRequestTarget(req.url, origin);
+      if (req.headers.origin === origin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      }
+      const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/');
+      kind = isApi ? 'api' : 'static';
+      const declaredBodyLength = req.headers['content-length'];
+      if (declaredBodyLength !== undefined && BigInt(declaredBodyLength) > BigInt(HTTP_LIMITS.maxBodyBytes)) {
+        rejectRequest(res, perimeterError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 1048576 bytes.'));
+        return;
+      }
+      if (method !== 'POST' && (req.headers['transfer-encoding'] !== undefined || Number(declaredBodyLength || 0) > 0)) {
+        rejectRequest(res, perimeterError(400, 'BODY_NOT_ALLOWED', 'Only POST requests may carry a request body.'));
+        return;
+      }
+      if (req.headers.expect !== undefined) {
+        rejectRequest(res, perimeterError(417, 'EXPECTATION_FAILED', 'Expect request headers are not supported.'));
+        return;
+      }
+      if (isApi) {
+        const allowed = limit(method);
+        if (!allowed.allowed) {
+          res.setHeader('Retry-After', String(allowed.retryAfter));
+          rejectRequest(res, perimeterError(429, 'RATE_LIMITED', 'Local API rate limit exceeded. Retry later.'));
+          return;
         }
-      });
-      return;
+      }
+      if (method === 'OPTIONS') return handleOptions(req, res, origin);
+      if (isApi) {
+        const release = admission.acquire(method);
+        if (!release) {
+          res.setHeader('Retry-After', '1');
+          rejectRequest(res, perimeterError(503, 'API_BUSY', 'Too many active local API requests.'));
+          return;
+        }
+        const captured = generation.current();
+        Promise.resolve().then(() => handleApiRequest(req, res, {
+          db: captured, url, requestId, idempotencyStore,
+          rotateGeneration: () => generation.rotate(captured, admission.snapshot().active_total),
+        })).catch((err) => responseError(res, err)).finally(() => {
+          release();
+          try { generation.release(captured); } catch {}
+        });
+        return;
+      }
+      if (method !== 'GET' && method !== 'HEAD') {
+        res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: 'GET, HEAD, OPTIONS' });
+        res.end('Method Not Allowed');
+        return;
+      }
+      serveStaticFile(req, res, publicDir, url.pathname);
+    } catch (err) {
+      rejectRequest(res, err);
     }
-
-    if (method !== 'GET' && method !== 'HEAD') {
-      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Method Not Allowed');
-      return;
-    }
-
-    serveStaticFile(req, res, publicDir, url.pathname);
   };
+  listener.closeOwnedDatabase = () => admission.snapshot().active_total === 0 && generation.closeOwned();
+  listener.capacitySnapshot = () => Object.freeze({ rate: limit.snapshot(), admission: admission.snapshot(), mutations: idempotencyStore.snapshot() });
+  return listener;
 }

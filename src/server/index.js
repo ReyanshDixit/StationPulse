@@ -1,9 +1,11 @@
-import http from 'node:http';
 import { CONFIG } from '../config.js';
 import { closeDb, initDatabase, setDb, verifyAuditChain } from '../db/database.js';
 import { seedDatabase } from '../db/seed.js';
 import { createApp } from './app.js';
+import { createLocalHttpServer, loopbackBindHost } from './perimeter.js';
 
+const bindHost = loopbackBindHost(CONFIG.HOST);
+if (!Number.isInteger(CONFIG.PORT) || CONFIG.PORT < 0 || CONFIG.PORT > 65535) throw new Error('Invalid local server port.');
 const db = initDatabase(CONFIG.DB_PATH);
 setDb(db);
 
@@ -16,8 +18,8 @@ const engine =
       ? 'llm-gemini'
       : 'deterministic-fallback';
 
-const app = createApp({ db, publicDir: CONFIG.PUBLIC_DIR });
-const server = http.createServer(app);
+const app = createApp({ db, publicDir: CONFIG.PUBLIC_DIR, dbPath: CONFIG.DB_PATH, onGenerationChange: setDb });
+const server = createLocalHttpServer(app);
 
 let shuttingDown = false;
 function shutdown(signal) {
@@ -27,8 +29,8 @@ function shutdown(signal) {
   server.close(() => {
     try {
       closeDb();
-    } catch (err) {
-      console.error('[StationPulse] Error closing DB:', err);
+    } catch {
+      console.error(JSON.stringify({ event: 'database_close_failed' }));
     }
     console.log('[StationPulse] Server stopped.');
     process.exit(0);
@@ -42,15 +44,15 @@ function shutdown(signal) {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-server.listen(CONFIG.PORT, CONFIG.HOST, () => {
+server.listen(CONFIG.PORT, bindHost, () => {
   const line = '═'.repeat(58);
   console.log(line);
   console.log('  StationPulse — Track 3 Recovery Control Plane');
   console.log(line);
-  console.log(`  URL      : http://${CONFIG.HOST}:${CONFIG.PORT}`);
+  console.log(`  URL      : http://${bindHost === '::1' ? '[::1]' : bindHost}:${server.address().port}`);
   console.log(`  Mode     : simulation (zero external deps)`);
   console.log(`  Engine   : ${engine}`);
-  console.log(`  DB Path  : ${CONFIG.DB_PATH}`);
+  console.log('  Storage  : local simulation database');
   console.log(`  Seed     : ${seedResult.seeded ? `seeded (${seedResult.stations} stations, ${seedResult.incidents} incidents)` : 'skipped (already populated)'}`);
   console.log(`  Audit    : ${auditStatus.valid ? 'VALID' : 'INVALID'} (${auditStatus.total_events} events)`);
   console.log(line);

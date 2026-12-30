@@ -1,5 +1,7 @@
 import { CONFIG } from '../config.js';
-import { appendAuditEvent, generateId } from '../db/database.js';
+import { appendAuditEvent, generateId, verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
+import { computeTelemetryFreshness, driverEligibility } from './driver-eligibility.js';
+export { computeTelemetryFreshness } from './driver-eligibility.js';
 import { assertValid, SCHEMAS } from '../shared/schemas.js';
 
 export function createHttpError(statusCode, code, message, details = undefined) {
@@ -63,24 +65,9 @@ const TELEMETRY_PRESETS = {
   },
 };
 
-export function computeTelemetryFreshness(telemetry, nowMs = Date.now()) {
-  if (!telemetry || !telemetry.observed_at) {
-    return { fresh: false, age_minutes: null };
-  }
-  const observedMs = Date.parse(telemetry.observed_at);
-  if (Number.isNaN(observedMs)) {
-    return { fresh: false, age_minutes: null };
-  }
-  const ageMs = Math.max(0, nowMs - observedMs);
-  const ageMinutes = Number((ageMs / 60000).toFixed(1));
-  return {
-    fresh: ageMs <= CONFIG.MAX_TELEMETRY_AGE_MS,
-    age_minutes: ageMinutes,
-  };
-}
 
 function hydrateTelemetry(row, nowMs = Date.now()) {
-  if (!row) return null;
+  if (!row || row.is_simulated !== 1) return null;
   const { fresh, age_minutes } = computeTelemetryFreshness(row, nowMs);
   return {
     ...row,
@@ -103,8 +90,8 @@ function haversineKm(lat1, lng1, lat2, lng2) {
 
 function enrichStation(station, bays, batteries, latestTelemetryRaw, nowMs = Date.now()) {
   const latestTelemetry = hydrateTelemetry(latestTelemetryRaw, nowMs);
-  const readyBatteriesCount = batteries.filter((b) => b.soc_pct >= 80 && b.status === 'READY').length;
-  const availableBaysCount = bays.filter((b) => b.status === 'AVAILABLE' || b.status === 'CHARGING').length;
+  const readyBatteriesCount = batteries.filter(b => b.soc_pct >= 80 && b.status === 'READY' && (!b.bay_code || bays.some(bay => bay.bay_code === b.bay_code && bay.status === 'AVAILABLE'))).length;
+  const availableBaysCount = bays.filter((b) => b.status === 'AVAILABLE').length;
   const unavailableBaysCount = bays.filter((b) => ['UNAVAILABLE', 'LOCKED_SAFETY'].includes(b.status)).length;
   const degradedBaysCount = bays.filter((b) => b.status === 'DEGRADED').length;
 
@@ -124,7 +111,7 @@ function enrichStation(station, bays, batteries, latestTelemetryRaw, nowMs = Dat
 }
 
 export function listStations(db, { nowMs = Date.now() } = {}) {
-  const stations = db.prepare('SELECT * FROM stations ORDER BY id ASC').all();
+  const stations = db.prepare('SELECT * FROM stations WHERE is_simulated=1 ORDER BY id ASC').all();
   const allBays = db.prepare('SELECT * FROM bays ORDER BY station_id ASC, bay_code ASC').all();
   const allBatteries = db.prepare('SELECT * FROM batteries ORDER BY station_id ASC, id ASC').all();
 
@@ -160,17 +147,14 @@ export function listStations(db, { nowMs = Date.now() } = {}) {
 
 export function getStationDetail(db, stationId, { nowMs = Date.now() } = {}) {
   const station = db.prepare('SELECT * FROM stations WHERE id = ?').get(stationId);
-  if (!station) {
+  if (!station || station.is_simulated !== 1) {
     throw createHttpError(404, 'STATION_NOT_FOUND', `Station not found: ${stationId}`);
   }
   const bays = db.prepare('SELECT * FROM bays WHERE station_id = ? ORDER BY bay_code ASC').all(stationId);
   const batteries = db.prepare('SELECT * FROM batteries WHERE station_id = ? ORDER BY id ASC').all(stationId);
-  const recentTelemetry = db
-    .prepare('SELECT * FROM telemetry_snapshots WHERE station_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 15')
-    .all(stationId)
-    .map((t) => hydrateTelemetry(t, nowMs));
-
-  const latestRaw = recentTelemetry[0] || null;
+  const recentRows = db.prepare('SELECT * FROM telemetry_snapshots WHERE station_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 15').all(stationId);
+  const recentTelemetry = recentRows.map(t => hydrateTelemetry(t, nowMs)).filter(Boolean);
+  const latestRaw = recentRows[0] || null;
   const enriched = enrichStation(station, bays, batteries, latestRaw, nowMs);
   return {
     ...enriched,
@@ -179,6 +163,7 @@ export function getStationDetail(db, stationId, { nowMs = Date.now() } = {}) {
 }
 
 export function getDriverAlternatives(db, originStationId, { minChargedBatteries = 1, nowMs = Date.now() } = {}) {
+  if (!Number.isInteger(minChargedBatteries) || minChargedBatteries < 1 || minChargedBatteries > 20) throw createHttpError(400, 'INVALID_STOCK_REQUIREMENT', 'Minimum ready packs must be 1–20');
   const all = listStations(db, { nowMs });
   const origin = all.find((s) => s.id === originStationId);
   if (!origin) {
@@ -202,6 +187,7 @@ export function getDriverAlternatives(db, originStationId, { minChargedBatteries
 
   for (const candidate of all) {
     if (candidate.id === origin.id) continue;
+    const eligible = driverEligibility(db, candidate, candidate.bays, candidate.batteries, nowMs);
     const distanceKm = Number(haversineKm(origin.lat, origin.lng, candidate.lat, candidate.lng).toFixed(1));
     const etaMinutes = Math.max(4, Math.round(distanceKm * 3.2 + 2));
 
@@ -232,27 +218,27 @@ export function getDriverAlternatives(db, originStationId, { minChargedBatteries
       continue;
     }
 
-    if (candidate.status === 'OFFLINE' || candidate.available_bays_count === 0) {
+    if (candidate.status === 'OFFLINE' || eligible.eligible_bay_count === 0) {
       staleStations.push({
         ...entry,
         recommended: false,
-        reason: `Excluded from primary ranking: station status is ${candidate.status} with 0 available bays.`,
+        reason: 'Excluded: no available bay has fresh, healthy, exact-scope simulated telemetry, or the station is offline.',
       });
       continue;
     }
 
-    if (candidate.ready_batteries_count < minChargedBatteries) {
+    if (eligible.eligible_ready_count < minChargedBatteries) {
       staleStations.push({
         ...entry,
         recommended: false,
-        reason: `Low stock: only ${candidate.ready_batteries_count} ready pack(s) available (minimum ${minChargedBatteries} required).`,
+        reason: `Low eligible stock: ${eligible.eligible_ready_count} pack(s) at verified available bays or unallocated (minimum ${minChargedBatteries}).`,
       });
       continue;
     }
 
     const reasonParts = [
-      `${candidate.ready_batteries_count} ready packs (>=80% SOC)`,
-      `${candidate.available_bays_count}/${candidate.total_bays} bays open`,
+      `${eligible.eligible_ready_count} eligible ready packs (>=80% SOC)`,
+      `${eligible.eligible_bay_count}/${candidate.total_bays} bays with fresh exact evidence`,
       `fresh telemetry (${candidate.telemetry_age_minutes}m ago)`,
       `~${etaMinutes} min (${distanceKm} km)`,
     ];
@@ -262,8 +248,10 @@ export function getDriverAlternatives(db, originStationId, { minChargedBatteries
 
     freshAlternatives.push({
       ...entry,
+      available_bays_count: eligible.eligible_bay_count,
+      ready_batteries_count: eligible.eligible_ready_count,
       recommended: true,
-      score: Number((candidate.ready_batteries_count * 10 - etaMinutes - (candidate.status === 'DEGRADED' ? 15 : 0)).toFixed(1)),
+      score: Number((eligible.eligible_ready_count * 10 - etaMinutes - (candidate.status === 'DEGRADED' ? 15 : 0)).toFixed(1)),
       reason: `Recommended: ${reasonParts.join(' · ')}.`,
     });
   }
@@ -294,10 +282,12 @@ export function getDriverAlternatives(db, originStationId, { minChargedBatteries
 }
 
 export function simulateTelemetry(db, payload, { nowMs = Date.now() } = {}) {
+  return withTransaction(db, () => {
+  if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409, 'AUDIT_CHAIN_INVALID', 'Audit integrity or semantic history check failed');
   assertValid(SCHEMAS.simulateTelemetry, payload, 'simulateTelemetry');
 
-  const station = db.prepare('SELECT id, name FROM stations WHERE id = ?').get(payload.station_id);
-  if (!station) {
+  const station = db.prepare('SELECT id, name, is_simulated FROM stations WHERE id = ?').get(payload.station_id);
+  if (!station || station.is_simulated !== 1) {
     throw createHttpError(404, 'STATION_NOT_FOUND', `Station not found: ${payload.station_id}`);
   }
 
@@ -314,23 +304,24 @@ export function simulateTelemetry(db, payload, { nowMs = Date.now() } = {}) {
 
   const presetKey = payload.preset || 'HEALTHY';
   const presetValues = TELEMETRY_PRESETS[presetKey];
-  if (!presetValues) {
+  if (!Object.hasOwn(TELEMETRY_PRESETS, presetKey)) {
     throw createHttpError(400, 'INVALID_PRESET', `Unknown telemetry preset: ${presetKey}`);
   }
 
   const ageMinutes = presetKey === 'STALE'
-    ? (payload.age_minutes || 35)
-    : (payload.age_minutes || 0);
+    ? Math.max(payload.age_minutes ?? 35, Math.floor(CONFIG.MAX_TELEMETRY_AGE_MS / 60000) + 1)
+    : (payload.age_minutes ?? 0);
   const observedAt = new Date(nowMs - ageMinutes * 60 * 1000).toISOString();
   const id = generateId('tel');
 
+  let agedSnapshots = 0;
   if (presetKey === 'STALE') {
     const olderThanStale = new Date(nowMs - (ageMinutes + 1) * 60 * 1000).toISOString();
-    db.prepare(`
+    agedSnapshots = Number(db.prepare(`
       UPDATE telemetry_snapshots
       SET observed_at = ?
-      WHERE station_id = ? AND is_simulated = 1 AND observed_at > ?
-    `).run(olderThanStale, payload.station_id, observedAt);
+      WHERE station_id = ? AND is_simulated = 1 AND observed_at > ? AND (? IS NULL OR bay_code = ?)
+    `).run(olderThanStale, payload.station_id, observedAt, bayCode, bayCode).changes);
   }
 
   db.prepare(`
@@ -371,6 +362,7 @@ export function simulateTelemetry(db, payload, { nowMs = Date.now() } = {}) {
       preset: presetKey,
       age_minutes: ageMinutes,
       observed_at: observedAt,
+      aged_simulated_snapshots: agedSnapshots,
       fresh: telemetry.fresh,
       error_code: presetValues.error_code,
     },
@@ -383,4 +375,5 @@ export function simulateTelemetry(db, payload, { nowMs = Date.now() } = {}) {
     telemetry_fresh: telemetry.fresh,
     telemetry_age_minutes: telemetry.age_minutes,
   };
+  });
 }

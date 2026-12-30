@@ -49,7 +49,7 @@ function defaultSeverityForCategory(category) {
 function allocateNextIncidentCode(db) {
   // Compute max numeric suffix instead of relying on ORDER BY created_at DESC
   // (seeded demo incidents have older timestamps on higher incident codes).
-  const rows = db.prepare('SELECT code FROM incidents').all();
+  const rows = db.prepare('SELECT code FROM incidents').iterate();
   let maxNum = 1000;
   for (const r of rows) {
     const match = String(r.code || '').match(/(\d+)$/);
@@ -226,20 +226,12 @@ function hydrateAuditEvent(row) {
 
 function findIncidentRow(db, idOrCode) {
   const row = db
-    .prepare('SELECT * FROM incidents WHERE id = ? OR UPPER(code) = UPPER(?) LIMIT 1')
+    .prepare('SELECT i.* FROM incidents i JOIN stations s ON s.id=i.station_id WHERE s.is_simulated=1 AND (i.id=? OR UPPER(i.code)=UPPER(?)) LIMIT 1')
     .get(idOrCode, idOrCode);
   if (!row) {
     throw createHttpError(404, 'INCIDENT_NOT_FOUND', `Incident not found: ${idOrCode}`);
   }
   return row;
-}
-
-function getLatestTelemetryForStation(db, stationId) {
-  return (
-    db
-      .prepare('SELECT * FROM telemetry_snapshots WHERE station_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1')
-      .get(stationId) || null
-  );
 }
 
 function computeAffectedCapacitySlots(db, stationId, affectedBayIds) {
@@ -356,7 +348,7 @@ function isIncidentGateBlocked(db, row, nowMs = Date.now()) {
   if (row.safety_locked === 1) return true;
 
   const latestVer = db
-    .prepare('SELECT * FROM verification_checks WHERE incident_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1')
+    .prepare('SELECT * FROM verification_checks WHERE incident_id = ? ORDER BY rowid DESC LIMIT 1')
     .get(row.id);
   if (latestVer && latestVer.result === 'FAIL') {
     return true;
@@ -371,7 +363,7 @@ function isIncidentGateBlocked(db, row, nowMs = Date.now()) {
 }
 
 export function listIncidents(db, filters = {}, { nowMs = Date.now() } = {}) {
-  const conditions = [];
+  const conditions = ['s.is_simulated = 1'];
   const params = [];
 
   if (filters.state) {
@@ -415,7 +407,7 @@ export function listIncidents(db, filters = {}, { nowMs = Date.now() } = {}) {
   const latestVerStmt = db.prepare(`
     SELECT * FROM verification_checks
     WHERE incident_id = ?
-    ORDER BY observed_at DESC, rowid DESC
+    ORDER BY rowid DESC
     LIMIT 1
   `);
 
@@ -436,7 +428,10 @@ export function listIncidents(db, filters = {}, { nowMs = Date.now() } = {}) {
 export function getDashboard(db, { nowMs = Date.now() } = {}) {
   const stations = listStations(db, { nowMs });
   const incidents = listIncidents(db, {}, { nowMs });
-  const auditChain = verifyAuditChain(db);
+  const hashStatus = verifyAuditChain(db);
+  const replayStatus = verifyAuditHistory(db);
+  const auditChain = { ...hashStatus, valid: hashStatus.valid && replayStatus.valid,
+    hash_valid: hashStatus.valid, semantic_history: { valid: replayStatus.valid, ...(replayStatus.valid ? { total_incidents: replayStatus.total_incidents } : {}) } };
 
   const activeIncidents = incidents.filter((i) => i.state !== 'CLOSED');
   const closedIncidents = incidents.filter((i) => i.state === 'CLOSED');
@@ -459,10 +454,7 @@ export function getDashboard(db, { nowMs = Date.now() } = {}) {
     ? Number((ttrValues.reduce((a, b) => a + b, 0) / ttrValues.length).toFixed(1))
     : null;
 
-  const recentAuditRows = db
-    .prepare('SELECT * FROM audit_events ORDER BY seq DESC LIMIT 10')
-    .all()
-    .map(hydrateAuditEvent);
+  const recentAuditRows = visibleAuditRows(db, null, 10).map(hydrateAuditEvent);
 
   return {
     kpis: {
@@ -482,11 +474,29 @@ export function getDashboard(db, { nowMs = Date.now() } = {}) {
     audit_summary: {
       total_events: auditChain.total_events,
       valid: auditChain.valid,
+      hash_valid: auditChain.hash_valid,
+      semantic_history: auditChain.semantic_history,
       head_hash: auditChain.head_hash || null,
       broken_at_seq: auditChain.broken_at_seq ?? null,
       recent_events: recentAuditRows,
     },
   };
+}
+
+const DISPLAY_HISTORY_BYTES=64*1024;
+
+function recentHistory(db, sql, args, limit, hydrate, {reverse=false,maxBytes=DISPLAY_HISTORY_BYTES}={}) {
+  const items=[];
+  let bytes=2,truncated=false;
+  for(const row of db.prepare(sql).iterate(...args,limit+1)) {
+    if(items.length===limit) { truncated=true; break; }
+    const item=hydrate(row);
+    const size=Buffer.byteLength(JSON.stringify(item),'utf8')+(items.length?1:0);
+    if(bytes+size>maxBytes) { truncated=true; break; }
+    items.push(item);bytes+=size;
+  }
+  if(reverse) items.reverse();
+  return {items,window:{shown:items.length,limit,max_bytes:maxBytes,bytes,truncated}};
 }
 
 export function getIncidentBundle(db, idOrCode, { nowMs = Date.now() } = {}) {
@@ -501,67 +511,49 @@ export function getIncidentBundle(db, idOrCode, { nowMs = Date.now() } = {}) {
     is_affected: affectedSet.has(b.bay_code),
   }));
 
-  const telemetry = db
-    .prepare('SELECT * FROM telemetry_snapshots WHERE station_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 20')
-    .all(row.station_id)
-    .map((t) => {
-      const { fresh, age_minutes } = computeTelemetryFreshness(t, nowMs);
-      return {
-        ...t,
-        is_simulated: Boolean(t.is_simulated),
-        fresh,
-        age_minutes,
-      };
-    });
-
-  const evidence = db
-    .prepare('SELECT * FROM evidence WHERE incident_id = ? ORDER BY created_at ASC, rowid ASC')
-    .all(row.id)
-    .map(hydrateEvidence);
-
-  const checkExecutions = db
-    .prepare('SELECT * FROM check_executions WHERE incident_id = ? ORDER BY observed_at ASC, rowid ASC')
-    .all(row.id);
-
-  const approvedChecks = APPROVED_CHECKS.map((chk) => ({
-    ...chk,
-    recommended: recommendedSet.has(chk.id),
-    matches_category: chk.categories.includes(row.category),
-  }));
-
-  const verificationChecks = db
-    .prepare('SELECT * FROM verification_checks WHERE incident_id = ? ORDER BY rowid DESC')
-    .all(row.id)
-    .map((v) => hydrateVerificationCheck(v, nowMs));
-
-  const humanConfirmations = db
-    .prepare('SELECT * FROM human_confirmations WHERE incident_id = ? ORDER BY confirmed_at DESC, rowid DESC')
-    .all(row.id)
-    .map(hydrateConfirmation);
-
-  const handoffs = db
-    .prepare('SELECT * FROM handoffs WHERE incident_id = ? ORDER BY created_at DESC, rowid DESC')
-    .all(row.id)
-    .map(hydrateHandoff);
-
-  const agentRuns = db
-    .prepare('SELECT * FROM agent_runs WHERE incident_id = ? ORDER BY created_at DESC, rowid DESC')
-    .all(row.id)
-    .map(hydrateAgentRun);
-
-  const toolInvocations = db
-    .prepare('SELECT * FROM tool_invocations WHERE incident_id = ? ORDER BY created_at DESC, rowid DESC')
-    .all(row.id)
-    .map(hydrateToolInvocation);
-
-  const auditEvents = db
-    .prepare('SELECT * FROM audit_events WHERE incident_id = ? ORDER BY seq ASC')
-    .all(row.id)
-    .map(hydrateAuditEvent);
+  const latestScoped=db.prepare('SELECT * FROM telemetry_snapshots WHERE station_id=? AND bay_code=? ORDER BY observed_at DESC,rowid DESC LIMIT 1');
+  const samples=new Map();
+  for(const bay of incident.affected_bay_ids) {
+    const sample=latestScoped.get(row.station_id,bay);
+    if(sample?.is_simulated===1) samples.set(sample.id,sample);
+  }
+  for(const sample of db.prepare('SELECT * FROM telemetry_snapshots WHERE station_id=? ORDER BY observed_at DESC,rowid DESC LIMIT 20').all(row.station_id)) {
+    if(samples.size>=20) break;
+    if(sample.is_simulated===1) samples.set(sample.id,sample);
+  }
+  const telemetry=[...samples.values()].sort((a,b)=>b.observed_at.localeCompare(a.observed_at)).map(t=>{
+    const {fresh,age_minutes}=computeTelemetryFreshness(t,nowMs);
+    return {...t,is_simulated:true,fresh,age_minutes};
+  });
+  const history_window={};
+  const read=(key,sql,args,limit,hydrate,options)=>{
+    const result=recentHistory(db,sql,args,limit,hydrate,options);
+    history_window[key]=result.window;
+    return result.items;
+  };
+  const evidence=read('evidence','SELECT * FROM evidence WHERE incident_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?',[row.id],100,hydrateEvidence,{reverse:true});
+  const newestCheckRows=read('check_executions',`WITH latest AS (SELECT MAX(rowid) AS rid FROM check_executions WHERE incident_id=? GROUP BY check_id)
+    SELECT c.*,c.rowid AS display_rowid FROM check_executions c WHERE c.incident_id=?
+    ORDER BY CASE WHEN c.rowid IN (SELECT rid FROM latest) THEN 0 ELSE 1 END,c.observed_at DESC,c.rowid DESC LIMIT ?`,[row.id,row.id],100,x=>x);
+  const checkExecutions=newestCheckRows.sort((a,b)=>a.observed_at.localeCompare(b.observed_at)||a.display_rowid-b.display_rowid).map(({display_rowid,...x})=>x);
+  const approvedChecks=APPROVED_CHECKS.map(chk=>({...chk,recommended:recommendedSet.has(chk.id),matches_category:chk.categories.includes(row.category)}));
+  const verificationChecks=read('verification_checks','SELECT * FROM verification_checks WHERE incident_id=? ORDER BY rowid DESC LIMIT ?',[row.id],100,x=>hydrateVerificationCheck(x,nowMs));
+  const humanConfirmations=read('human_confirmations','SELECT * FROM human_confirmations WHERE incident_id=? ORDER BY confirmed_at DESC,rowid DESC LIMIT ?',[row.id],100,hydrateConfirmation);
+  const handoffs=read('handoffs','SELECT * FROM handoffs WHERE incident_id=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END,created_at DESC,rowid DESC LIMIT ?',[row.id,row.active_handoff_id],32,hydrateHandoff,{maxBytes:128*1024});
+  handoffs.sort((a,b)=>b.created_at.localeCompare(a.created_at));
+  const agentRuns=read('agent_runs','SELECT * FROM agent_runs WHERE incident_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?',[row.id],32,hydrateAgentRun);
+  const toolInvocations=read('tool_invocations','SELECT * FROM tool_invocations WHERE incident_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?',[row.id],32,hydrateToolInvocation);
+  const auditEvents=read('audit_events','SELECT * FROM audit_events WHERE incident_id=? ORDER BY seq DESC LIMIT ?',[row.id],100,hydrateAuditEvent,{reverse:true});
 
   const closureGate = evaluateClosureGate(db, row, { nowMs });
   const verificationGate = evaluateVerificationGate(db, row, { nowMs });
   const alternatives = getDriverAlternatives(db, row.station_id, { nowMs });
+  const safety = scopedStreamSafety(db,row);
+  const auditValid=verifyAuditChain(db).valid&&verifyAuditHistory(db).valid;
+  const validState=['GUIDED_CHECKS','VERIFYING'].includes(row.state);
+  const allowed=Boolean(auditValid&&validState&&!row.safety_locked&&!safety.safetyLock&&safety.fresh);
+  const guidedCheckGate={allowed,scope_fresh:safety.fresh,safety_lock_required:Boolean(safety.safetyLock),audit_valid:auditValid,
+    reason:!auditValid?'Audit integrity requires human review.':safety.safetyLock||row.safety_locked?'A scoped simulated hazard requires human Ops review.':!safety.fresh?'Fresh exact-scope simulated telemetry is required.':!validState?'Guided outcomes are not permitted in this incident state.':'Scoped simulated evidence allows review of catalog outcomes.'};
 
   return {
     incident: {
@@ -582,20 +574,55 @@ export function getIncidentBundle(db, idOrCode, { nowMs = Date.now() } = {}) {
     agent_runs: agentRuns,
     tool_invocations: toolInvocations,
     audit_events: auditEvents,
+    history_window,
     closure_gate: closureGate,
     verification_gate: verificationGate,
+    guided_check_gate: guidedCheckGate,
     alternatives,
     allowed_transitions: ALLOWED_TRANSITIONS[row.state] || [],
   };
 }
 
+const triageFlights = new WeakMap();
+
+function settleIncidentTriage(db, id) {
+  let flights = triageFlights.get(db);
+  if (!flights) { flights = new Map(); triageFlights.set(db, flights); }
+  if (flights.has(id)) return flights.get(id);
+  const flight = (async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = db.prepare('SELECT state FROM incidents WHERE id=?').get(id);
+      if (!current || !['REPORTED','TRIAGING','NEEDS_INFO'].includes(current.state)) return null;
+      try {
+        return await runTriageOrchestration(db,id,{actorRole:'agent',actorName:'StationPulse Orchestrator'});
+      } catch (error) {
+        if (!['STALE_TRIAGE','STALE_STREAM'].includes(error?.code)) throw error;
+        if (attempt === 2) throw error;
+      }
+    }
+    return null;
+  })().finally(() => { if (flights.get(id) === flight) flights.delete(id); });
+  flights.set(id,flight);
+  return flight;
+}
+
+function reserveReportedBays(db, row, reason) {
+  const requested = safeJsonParse(row.affected_bay_ids_json, []);
+  const bays = db.prepare('SELECT bay_code,status FROM bays WHERE station_id=?').all(row.station_id);
+  const pending = bays.filter(b=>requested.includes(b.bay_code) && !['UNAVAILABLE','LOCKED_SAFETY'].includes(b.status)).map(b=>b.bay_code);
+  if (!pending.length) return;
+  const result=invokeTool(db,{toolName:'update_bay_availability',incidentId:row.id,input:{station_id:row.station_id,bay_ids:pending,status:'UNAVAILABLE',reason}});
+  if(!result.ok) throw createHttpError(409,'LOCK_FAILED','Pending incident bay isolation failed');
+}
+
 export async function createIncident(db, payload) {
   assertValid(SCHEMAS.createIncident, payload, 'createIncident');
   assertSyntheticPayload(payload);
+  const admission=withTransaction(db,()=>{
   if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed');
 
   const station = db.prepare('SELECT * FROM stations WHERE id = ?').get(payload.station_id);
-  if (!station) {
+  if (!station || station.is_simulated !== 1) {
     throw createHttpError(404, 'STATION_NOT_FOUND', `Station not found: ${payload.station_id}`);
   }
 
@@ -627,15 +654,16 @@ export async function createIncident(db, payload) {
         WHERE station_id = ? AND category = ? AND state != 'CLOSED' AND created_at >= ?
         ORDER BY created_at DESC
       `)
-      .all(station.id, payload.category, cutoffIso);
+      .iterate(station.id, payload.category, cutoffIso);
 
     const baySet = new Set(bayIds);
-    const duplicate = candidates.find((cand) => {
-      const candBays = safeJsonParse(cand.affected_bay_ids_json, []);
-      return candBays.some((b) => baySet.has(b));
-    });
+    let duplicate=null;
+    for(const cand of candidates) {
+      const candBays=safeJsonParse(cand.affected_bay_ids_json,[]);
+      if(candBays.some(b=>baySet.has(b))) {duplicate=cand;break;}
+    }
 
-    if (duplicate) return withTransaction(db, () => {
+    if (duplicate) {
       const existing=safeJsonParse(duplicate.affected_bay_ids_json,[]);
       const union=[...new Set([...existing,...bayIds])];
       const expanded=union.filter(b=>!existing.includes(b));
@@ -676,7 +704,9 @@ export async function createIncident(db, payload) {
       });
 
       let current=db.prepare('SELECT * FROM incidents WHERE id=?').get(duplicate.id);
-      const hazards=detectHazards({text:payload.title+' '+payload.description,symptoms:payload.symptoms||[],telemetry:getLatestTelemetryForStation(db,station.id)});
+      const scoped = scopedStreamSafety(db,current,payload.title+' '+payload.description);
+      const reported = detectHazards({text:payload.title+' '+payload.description,symptoms:payload.symptoms||[]});
+      const hazards = {safetyLock:scoped.safetyLock || reported.safetyLock,flags:mergeSafetyFlags(scoped.flags,reported.flags)};
       if (hazards.safetyLock || current.safety_locked) {
         applySafetyLockAndEscalate(db,current,hazards.flags,payload.reporter_role,payload.reporter_name,'Hazard or active safety lock in duplicate report');
       } else if (expanded.length) {
@@ -687,9 +717,8 @@ export async function createIncident(db, payload) {
         const changed=invokeTool(db,{toolName:'update_bay_availability',incidentId:current.id,input:{station_id:station.id,bay_ids:expanded,status:'UNAVAILABLE',reason:'Expanded duplicate incident scope'}});
         if (!changed.ok) throw new Error('Duplicate bay isolation failed');
       }
-      const updated = db.prepare('SELECT * FROM incidents WHERE id = ?').get(duplicate.id);
-      return { duplicate: true, incident: hydrateIncident(updated) };
-    });
+      return {duplicate:true,id:duplicate.id};
+    }
   }
 
   const id = generateId('inc');
@@ -698,7 +727,6 @@ export async function createIncident(db, payload) {
   const symptoms = payload.symptoms || [];
   const affectedCapacitySlots = computeAffectedCapacitySlots(db, station.id, bayIds);
 
-  withTransaction(db,()=>{
   db.prepare(`
     INSERT INTO incidents (
       id, code, station_id, affected_bay_ids_json, category, severity, state,
@@ -759,19 +787,21 @@ export async function createIncident(db, payload) {
     createdAt: nowIso,
   });
 
+  const reportedRow=db.prepare('SELECT * FROM incidents WHERE id=?').get(id);
+  const safety=scopedStreamSafety(db,reportedRow);
+  if (safety.safetyLock) {
+    db.prepare('UPDATE incidents SET first_response_at=COALESCE(first_response_at,?) WHERE id=?').run(nowIso,id);
+    applySafetyLockAndEscalate(db,reportedRow,safety.flags,'system','Safety Gate','Critical simulated hazard detected at incident admission');
+  } else {
+    reserveReportedBays(db,reportedRow,'New simulated incident awaiting triage');
+  }
+  return {duplicate:false,id};
   });
 
-  const orchestration = await runTriageOrchestration(db, id, {
-    actorRole: 'agent',
-    actorName: 'StationPulse Orchestrator',
-  });
-
-  const updated = db.prepare('SELECT * FROM incidents WHERE id = ?').get(id);
-  return {
-    duplicate: false,
-    incident: hydrateIncident(updated),
-    orchestration,
-  };
+  const current=db.prepare('SELECT state FROM incidents WHERE id=?').get(admission.id);
+  const orchestration=(!admission.duplicate||['REPORTED','TRIAGING'].includes(current.state)) ? await settleIncidentTriage(db,admission.id) : null;
+  const updated=db.prepare('SELECT * FROM incidents WHERE id=?').get(admission.id);
+  return {duplicate:admission.duplicate,incident:hydrateIncident(updated),...(!admission.duplicate?{orchestration}:{})};
 }
 
 export async function submitInfo(db, idOrCode, payload) {
@@ -819,12 +849,7 @@ export async function submitInfo(db, idOrCode, payload) {
     createdAt: nowIso,
   });
 
-  const latestTelemetry = getLatestTelemetryForStation(db, row.station_id);
-  const hazardResult = detectHazards({
-    text: combinedText,
-    symptoms: safeJsonParse(row.symptoms_json, []),
-    telemetry: latestTelemetry,
-  });
+  const hazardResult = scopedStreamSafety(db,row,combinedText);
 
   let shouldRetriage=false;
   let handoff=null;
@@ -852,11 +877,13 @@ export async function submitInfo(db, idOrCode, payload) {
       createdAt: nowIso,
     });
     shouldRetriage=true;
+  } else if (row.state === 'TRIAGING') {
+    shouldRetriage=true;
   }
 
   return {hazardResult,handoff,shouldRetriage};
   });
-  const orchestration=shouldRetriage ? await runTriageOrchestration(db,row.id,{actorRole:'agent',actorName:'StationPulse Orchestrator'}):null;
+  const orchestration=shouldRetriage ? await settleIncidentTriage(db,row.id):null;
 
   const updated = db.prepare('SELECT * FROM incidents WHERE id = ?').get(row.id);
   return {
@@ -1596,24 +1623,30 @@ export function closeIncident(db, idOrCode, payload) {
   });
 }
 
-export function listAuditEvents(db, { incidentId = null, limit = 100 } = {}) {
-  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
-  let rows;
-  if (incidentId) {
-    // Support passing incident code or id
-    const inc = db
-      .prepare('SELECT id FROM incidents WHERE id = ? OR UPPER(code) = UPPER(?) LIMIT 1')
-      .get(incidentId, incidentId);
-    const targetId = inc ? inc.id : incidentId;
-    rows = db
-      .prepare('SELECT * FROM audit_events WHERE incident_id = ? ORDER BY seq DESC LIMIT ?')
-      .all(targetId, safeLimit);
-  } else {
-    rows = db.prepare('SELECT * FROM audit_events ORDER BY seq DESC LIMIT ?').all(safeLimit);
-  }
+function visibleAuditRows(db, incidentId, limit) {
+  return db.prepare(`
+    SELECT a.* FROM audit_events a
+    LEFT JOIN incidents i ON i.id=a.incident_id
+    LEFT JOIN stations s ON s.id=i.station_id
+    WHERE (? IS NULL OR a.incident_id=?) AND (
+      (a.incident_id IS NOT NULL AND s.is_simulated=1) OR
+      (a.incident_id IS NULL AND CASE WHEN json_valid(a.payload_json) THEN
+        json_extract(a.payload_json,'$.station_id') IS NULL OR EXISTS (
+          SELECT 1 FROM stations gs WHERE gs.id=json_extract(a.payload_json,'$.station_id') AND gs.is_simulated=1
+        ) ELSE 0 END)
+    ) ORDER BY a.seq DESC LIMIT ?
+  `).all(incidentId,incidentId,limit);
+}
 
+export function listAuditEvents(db, { incidentId = null, limit = 100 } = {}) {
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
+  const incident = incidentId && db.prepare('SELECT id FROM incidents WHERE id=? OR UPPER(code)=UPPER(?) LIMIT 1').get(incidentId,incidentId);
+  const rows = visibleAuditRows(db, incident?.id || incidentId, safeLimit);
+  const hash = verifyAuditChain(db);
+  const history = verifyAuditHistory(db);
   return {
     events: rows.map(hydrateAuditEvent),
-    chain_status: verifyAuditChain(db),
+    chain_status: { ...hash, valid: hash.valid && history.valid, hash_valid: hash.valid,
+      semantic_history: { valid: history.valid, ...(history.valid ? { total_incidents:history.total_incidents } : {}) } },
   };
 }

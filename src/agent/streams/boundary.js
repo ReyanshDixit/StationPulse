@@ -35,6 +35,9 @@ export function scopedStreamSafety(db,incident,additionalText='') {
   const combined=[incident.title,incident.description,additionalText,...partnerRows.map(row=>row.summary+' '+row.payload_json)].join(' ');
   const scoped=evaluateScopedSafety(db,incident,{text:combined});
   const flags=new Map([...detectHazards({text:combined,symptoms}).flags,...scoped.flags].map(flag=>[flag.code,flag]));
+  const affected=safeJsonParse(incident.affected_bay_ids_json,[]);
+  const persistedLockedBay=db.prepare("SELECT bay_code FROM bays WHERE station_id=? AND status='LOCKED_SAFETY'").all(incident.station_id).some(b=>Array.isArray(affected)&&affected.includes(b.bay_code));
+  if(persistedLockedBay) flags.set('SCOPED_BAY_SAFETY_LOCK',{code:'SCOPED_BAY_SAFETY_LOCK',severity:'CRITICAL',message:'A scoped simulated bay already has a safety lock; human review is required.'});
   if (incident.safety_locked) {
     for(const flag of safeJsonParse(incident.safety_flags_json,[])) if (typeof flag?.code==='string') flags.set(flag.code,flag);
   }
