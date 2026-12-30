@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { setTimeout as pause } from 'node:timers/promises';
-import { initDatabase, appendAuditEvent, verifyAuditChain, verifyAuditHistory, withAuthorizedClosure } from '../src/db/database.js';
+import { initDatabase, appendAuditEvent, computeAuditHash, verifyAuditChain, verifyAuditHistory, withAuthorizedClosure } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { INCIDENT_STATES, ALLOWED_TRANSITIONS, assertTransition } from '../src/shared/state-machine.js';
 import { SCHEMAS, validateSchema } from '../src/shared/schemas.js';
@@ -55,3 +55,8 @@ test('invalid references are logged, and a multiple-bay request cannot partially
 test('new synthetic critical telemetry locks before check and invalidates existing verification',async t=>{const d=dbFor(t);const before=d.prepare("SELECT count(*) n FROM check_executions WHERE incident_id='inc_seed_1001'").get().n;d.prepare("UPDATE telemetry_snapshots SET pack_temp_c=50 WHERE station_id='STN-NCR-01'").run();assert.throws(()=>executeCheck(d,'inc_seed_1001',{...partner,check_id:'CHK_LED_STATUS',outcome:'PASS'}),{code:"SAFETY_LOCKED"});assert.equal(incident(d).safety_locked,1);assert.equal(d.prepare("SELECT count(*) n FROM check_executions WHERE incident_id='inc_seed_1001'").get().n,before);});
 
 test('unsafe telemetry observed after confirmation blocks closure',async t=>{const d=dbFor(t);const a=guidedVerified(d);confirm(d,'inc_seed_1001',a);await pause(5);d.prepare("UPDATE telemetry_snapshots SET pack_temp_c=50,observed_at=? WHERE station_id='STN-NCR-01'").run(new Date().toISOString());assert.equal(evaluateClosureGate(d,incident(d)).allowed,false);assert.throws(()=>closeIncident(d,'inc_seed_1001',ops),/Closure blocked/);assert.equal(bay(d),'UNAVAILABLE');});
+
+
+test('hazard invalidation is scoped to affected bays, plus station-wide telemetry only',async t=>{const d=dbFor(t);const a=guidedVerified(d);confirm(d,'inc_seed_1001',a);await pause(5);const time=new Date().toISOString();d.prepare("UPDATE telemetry_snapshots SET pack_temp_c=50,observed_at=? WHERE station_id='STN-NCR-01' AND bay_code='B1'").run(time);d.prepare("UPDATE telemetry_snapshots SET pack_temp_c=50,observed_at=? WHERE station_id='STN-NCR-04'").run(time);assert.equal(evaluateClosureGate(d,incident(d)).allowed,true);d.prepare(`INSERT INTO telemetry_snapshots(id,station_id,bay_code,mains_voltage_v,mains_frequency_hz,output_voltage_v,output_current_a,ambient_temp_c,pack_temp_c,error_code,network_status,observed_at,is_simulated) VALUES ('station-wide-hazard','STN-NCR-01',NULL,230,50,58,14,30,50,NULL,'CONNECTED',?,1)`).run(time);assert.equal(evaluateClosureGate(d,incident(d)).allowed,false);});
+
+test('explicit negative sequence cannot insert before genesis despite correct hash',t=>{const d=dbFor(t);const prevHash=verifyAuditChain(d).head_hash,eventId='negative-sequence',createdAt=new Date().toISOString(),actorName='Synthetic fixture',payloadJson='{}';const h=computeAuditHash({prevHash,eventId,incidentId:null,eventType:'TEST',fromState:null,toState:null,actorRole:'system',actorName,payloadJson,createdAt});assert.throws(()=>d.prepare(`INSERT INTO audit_events(seq,event_id,event_type,actor_role,actor_name,payload_json,prev_hash,event_hash,created_at) VALUES (-1,?,'TEST','system',?,?,?,?,?)`).run(eventId,actorName,payloadJson,prevHash,h,createdAt));assert.equal(verifyAuditChain(d).valid,true);});
