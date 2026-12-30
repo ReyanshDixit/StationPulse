@@ -169,6 +169,7 @@ describe('Append-Only Audit Trail & SHA-256 Hash Chain', () => {
     const db = createSeededMemoryDb();
     try {
       const before = db.prepare('SELECT COUNT(*) AS count FROM audit_events').get().count;
+      db.exec('DROP TRIGGER trg_audit_events_valid_append');
       db.prepare(`
         INSERT INTO audit_events
           (event_id, incident_id, event_type, from_state, to_state, actor_role, actor_name, payload_json, prev_hash, event_hash, created_at)
@@ -190,6 +191,7 @@ describe('Append-Only Audit Trail & SHA-256 Hash Chain', () => {
     const db = createSeededMemoryDb();
     try {
       const head = verifyAuditChain(db);
+      db.exec('DROP TRIGGER trg_audit_events_valid_append');
       db.prepare(`
         INSERT INTO audit_events
           (event_id, incident_id, event_type, from_state, to_state, actor_role, actor_name, payload_json, prev_hash, event_hash, created_at)

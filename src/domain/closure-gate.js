@@ -1,407 +1,94 @@
-/**
- * Deterministic Verification & Closure Gates.
- * Strictly executed OUTSIDE any LLM. Prevents closing any incident unless
- * all 7 independent predicates pass.
- */
-
 import { CONFIG } from '../config.js';
 import { HUMAN_ROLES } from '../shared/schemas.js';
+import { APPROVED_CHECK_MAP } from '../shared/catalog.js';
+import { detectHazards, evaluateScopedSafety } from './safety-gate.js';
 
-const FUTURE_SKEW_TOLERANCE_MS = 60 * 1000;
+const SKEW_MS = 60000;
+const flag = (value) => value === true || value === 1;
+const finite = (value) => typeof value === 'number' && Number.isFinite(value);
+const timestamp = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(Date.parse(value)).toISOString() === value ? Date.parse(value) : NaN;
+const decode = (value) => { try { return JSON.parse(value); } catch { return null; } };
 
-function isTruthyFlag(val) {
-  return val === 1 || val === true;
+export function sameBayScope(expected, actual) {
+  const a = typeof expected === 'string' ? decode(expected) : expected;
+  const b = typeof actual === 'string' ? decode(actual) : actual;
+  return Array.isArray(a) && Array.isArray(b) && a.length > 0 && a.length === b.length &&
+    a.every(x => typeof x === 'string' && x.length > 0) && b.every(x => typeof x === 'string' && x.length > 0) &&
+    new Set(a).size === a.length && new Set(b).size === b.length && a.every(x => b.includes(x));
 }
 
-function round1(val) {
-  return Math.round(val * 10) / 10;
-}
-
-function evaluateTechnicalCheckFields(check) {
+function technicalReasons(check) {
+  if (!check || typeof check !== 'object') return ['No verification check record provided.'];
   const reasons = [];
-
-  if (!isTruthyFlag(check.health_ok)) {
-    reasons.push('Health check flag is not OK.');
-  }
-  if (!isTruthyFlag(check.charge_cycle_ok)) {
-    reasons.push('Charge cycle check flag is not OK.');
-  }
-  if (!isTruthyFlag(check.soh_ok)) {
-    reasons.push('Battery SOH check flag is not OK.');
-  }
-  if (check.result !== 'PASS') {
-    reasons.push(`Verification result is ${JSON.stringify(check.result)} (expected PASS).`);
-  }
-
-  const voltage = Number(check.voltage_v);
-  if (!Number.isFinite(voltage) || voltage < CONFIG.MIN_PASSING_CHARGE_VOLTAGE_V) {
-    reasons.push(
-      `Charge voltage ${Number.isFinite(voltage) ? voltage.toFixed(1) : check.voltage_v}V below minimum ${CONFIG.MIN_PASSING_CHARGE_VOLTAGE_V.toFixed(1)}V.`
-    );
-  }
-
-  const current = Number(check.current_a);
-  if (!Number.isFinite(current) || current < CONFIG.MIN_PASSING_CHARGE_CURRENT_A) {
-    reasons.push(
-      `Charge current ${Number.isFinite(current) ? current.toFixed(1) : check.current_a}A below minimum ${CONFIG.MIN_PASSING_CHARGE_CURRENT_A.toFixed(1)}A.`
-    );
-  }
-
-  const temp = Number(check.temp_c);
-  if (!Number.isFinite(temp) || temp > CONFIG.MAX_SAFE_TEMP_C) {
-    reasons.push(
-      `Temperature ${Number.isFinite(temp) ? temp.toFixed(1) : check.temp_c}°C exceeds maximum safe ${CONFIG.MAX_SAFE_TEMP_C.toFixed(1)}°C.`
-    );
-  }
-
+  for (const field of ['health_ok','charge_cycle_ok','soh_ok']) if (!flag(check[field])) reasons.push(`${field} is not OK.`);
+  if (check.result !== 'PASS') reasons.push('Verification result is not PASS.');
+  if (!finite(check.voltage_v) || check.voltage_v < CONFIG.MIN_PASSING_CHARGE_VOLTAGE_V) reasons.push('Invalid or below-threshold charge voltage.');
+  if (!finite(check.current_a) || check.current_a < CONFIG.MIN_PASSING_CHARGE_CURRENT_A) reasons.push('Invalid or below-threshold charge current.');
+  if (!finite(check.temp_c) || check.temp_c > CONFIG.MAX_SAFE_TEMP_C) reasons.push('Invalid or above-threshold temperature.');
   return reasons;
 }
 
-/**
- * Evaluate a single verification_checks record for technical pass, freshness,
- * and optional minimum observed_at ordering relative to repair.
- */
-export function evaluateVerificationCheckRecord(
-  check,
-  {
-    nowMs = Date.now(),
-    maxAgeMs = CONFIG.MAX_VERIFICATION_CHECK_AGE_MS,
-    minObservedAfterIso = null,
-  } = {}
-) {
-  if (!check || typeof check !== 'object') {
-    return {
-      passed: false,
-      fresh: false,
-      reasons: ['No verification check record provided.'],
-      age_minutes: Infinity,
-    };
-  }
-
-  const reasons = evaluateTechnicalCheckFields(check);
-
-  const observedMs = Date.parse(check.observed_at);
-  let fresh = false;
-  let ageMinutes = Infinity;
-
-  if (!Number.isFinite(observedMs)) {
-    reasons.push('Verification check has an invalid observed_at timestamp.');
-  } else {
-    const ageMs = nowMs - observedMs;
-    ageMinutes = round1(ageMs / 60000);
-
-    if (ageMs < -FUTURE_SKEW_TOLERANCE_MS) {
-      fresh = false;
-      reasons.push(
-        `Verification check timestamp is too far in the future (${Math.abs(ageMinutes)} min ahead).`
-      );
-    } else if (ageMs > maxAgeMs) {
-      fresh = false;
-      const maxMin = round1(maxAgeMs / 60000);
-      reasons.push(
-        `Verification check is stale (${ageMinutes} min old; exceeds ${maxMin} min freshness window).`
-      );
-    } else {
-      fresh = true;
-    }
-
-    if (minObservedAfterIso) {
-      const minMs = Date.parse(minObservedAfterIso);
-      if (Number.isFinite(minMs) && observedMs <= minMs) {
-        reasons.push(
-          `Verification check (${check.observed_at}) is not newer than latest repair log (${minObservedAfterIso}).`
-        );
-      }
-    }
-  }
-
-  const passed = reasons.length === 0;
-  return {
-    passed,
-    fresh,
-    reasons,
-    age_minutes: ageMinutes,
-  };
+export function evaluateVerificationCheckRecord(check, {nowMs = Date.now(), maxAgeMs = CONFIG.MAX_VERIFICATION_CHECK_AGE_MS, minObservedAfterIso = null} = {}) {
+  const reasons = technicalReasons(check);
+  const observed = timestamp(check?.observed_at);
+  const age = nowMs - observed;
+  const fresh = finite(nowMs) && finite(maxAgeMs) && maxAgeMs > 0 && finite(observed) && age >= -SKEW_MS && age <= maxAgeMs;
+  if (!fresh) reasons.push('Verification timestamp is invalid, stale or too far in the future.');
+  if (minObservedAfterIso !== null && (!finite(timestamp(minObservedAfterIso)) || !(observed > timestamp(minObservedAfterIso)))) reasons.push('Verification must be strictly newer than valid repair evidence.');
+  return {passed: reasons.length === 0, fresh, reasons, age_minutes: finite(age) ? Math.round(age / 6000) / 10 : Infinity};
 }
 
-/**
- * Evaluate whether the incident passes the verification gate (e.g., VERIFYING -> VERIFIED).
- * Explicitly counts stale or pre-repair checks that are ignored.
- */
-export function evaluateVerificationGate(
-  db,
-  incident,
-  { nowMs = Date.now(), maxAgeMs = CONFIG.MAX_VERIFICATION_CHECK_AGE_MS } = {}
-) {
-  const latestRepair = db
-    .prepare(
-      `SELECT * FROM evidence
-       WHERE incident_id = ? AND type = 'REPAIR_LOG'
-       ORDER BY created_at DESC, rowid DESC
-       LIMIT 1`
-    )
-    .get(incident.id);
-
-  const allChecks = db
-    .prepare(
-      `SELECT * FROM verification_checks
-       WHERE incident_id = ?
-       ORDER BY observed_at DESC, rowid DESC`
-    )
-    .all(incident.id);
-
-  if (allChecks.length === 0) {
-    return {
-      allowed: false,
-      reasons: ['No verification check has been recorded for this incident.'],
-      latest_check: null,
-      is_fresh: false,
-      stale_checks_ignored: 0,
-    };
-  }
-
-  const repairMs = latestRepair ? Date.parse(latestRepair.created_at) : null;
-  let staleChecksIgnored = 0;
-
-  for (const chk of allChecks) {
-    const obsMs = Date.parse(chk.observed_at);
-    const isOld =
-      !Number.isFinite(obsMs) ||
-      nowMs - obsMs > maxAgeMs ||
-      nowMs - obsMs < -FUTURE_SKEW_TOLERANCE_MS;
-    const predatesRepair =
-      repairMs !== null && Number.isFinite(repairMs) && Number.isFinite(obsMs) && obsMs <= repairMs;
-    if (isOld || predatesRepair) {
-      staleChecksIgnored += 1;
-    }
-  }
-
-  const latestCheck = allChecks[0];
-  const recordEval = evaluateVerificationCheckRecord(latestCheck, {
-    nowMs,
-    maxAgeMs,
-    minObservedAfterIso: latestRepair ? latestRepair.created_at : null,
-  });
-
-  const allowed = recordEval.passed && recordEval.fresh;
-  const reasons = [...recordEval.reasons];
-  if (!allowed && staleChecksIgnored > 0) {
-    reasons.push(
-      `Ignored ${staleChecksIgnored} stale or pre-repair verification check(s).`
-    );
-  }
-
-  return {
-    allowed,
-    reasons,
-    latest_check: latestCheck,
-    is_fresh: recordEval.fresh,
-    stale_checks_ignored: staleChecksIgnored,
-  };
+function repairStatus(db, incident, check) {
+  const rows = db.prepare("SELECT * FROM evidence WHERE incident_id=? AND type='REPAIR_LOG' ORDER BY rowid DESC").all(incident.id);
+  const lock = db.prepare("SELECT * FROM evidence WHERE incident_id=? AND type='SAFETY_LOCK' ORDER BY rowid DESC LIMIT 1").get(incident.id);
+  const assigned = incident.active_handoff_id ? db.prepare('SELECT assigned_tech_name,incident_id,assigned_at FROM handoffs WHERE id=?').get(incident.active_handoff_id) : null;
+  const checkTime = timestamp(check?.observed_at);
+  const latest = rows[0];
+  const payload = latest ? decode(latest.payload_json) : null;
+  const completed = Boolean(latest && payload?.ready_for_verification === true && payload?.phase !== 'STARTED' && sameBayScope(incident.affected_bay_ids_json,payload.affected_bay_ids) && HUMAN_ROLES.includes(latest.actor_role) && finite(timestamp(latest.created_at)));
+  const latestChecks=new Map();
+  for (const row of db.prepare("SELECT check_id,outcome FROM check_executions WHERE incident_id=? ORDER BY rowid DESC").all(incident.id)) if (!latestChecks.has(row.check_id)) latestChecks.set(row.check_id,row.outcome);
+  const applicable=[...latestChecks].filter(([id])=>Object.hasOwn(APPROVED_CHECK_MAP,id)&&APPROVED_CHECK_MAP[id].categories.includes(incident.category));
+  const guided = !rows.length && !lock && !flag(incident.safety_locked) && !assigned && !incident.active_handoff_id && applicable.length>0 && applicable.every(([,outcome])=>outcome==='PASS');
+  const ordered = finite(checkTime) && (guided || (completed && checkTime > timestamp(latest.created_at) && rows.every(r => finite(timestamp(r.created_at)) && checkTime > timestamp(r.created_at))));
+  const technician = completed && latest.actor_role === 'technician' && assigned?.incident_id === incident.id && Boolean(assigned.assigned_tech_name) && assigned.assigned_tech_name === latest.actor_name && finite(timestamp(assigned.assigned_at)) && timestamp(latest.created_at) >= timestamp(assigned.assigned_at);
+  const lockReleasedByEvidence = !flag(incident.safety_locked) && !lock || Boolean(lock && technician && finite(timestamp(lock.created_at)) && timestamp(latest.created_at) > timestamp(lock.created_at) && ordered);
+  return {ordered:Boolean(ordered), lockReleasedByEvidence:Boolean(lockReleasedByEvidence)};
 }
 
-/**
- * Evaluate all 7 strict closure predicates outside any LLM.
- */
-export function evaluateClosureGate(
-  db,
-  incident,
-  { nowMs = Date.now(), maxAgeMs = CONFIG.MAX_VERIFICATION_CHECK_AGE_MS } = {}
-) {
-  const latestRepair = db
-    .prepare(
-      `SELECT * FROM evidence
-       WHERE incident_id = ? AND type = 'REPAIR_LOG'
-       ORDER BY created_at DESC, rowid DESC
-       LIMIT 1`
-    )
-    .get(incident.id);
+function evidenceStatus(db,incident,{nowMs=Date.now(),maxAgeMs=CONFIG.MAX_VERIFICATION_CHECK_AGE_MS}={}) {
+  const attempts=db.prepare('SELECT * FROM verification_checks WHERE incident_id=? ORDER BY rowid DESC').all(incident.id);
+  const latest=attempts[0] || null;
+  const tech=technicalReasons(latest);
+  const scope=Boolean(latest && latest.incident_id===incident.id && latest.station_id===incident.station_id && sameBayScope(incident.affected_bay_ids_json, latest.bay_ids_json) && latest.is_simulated===1);
+  if (!scope) tech.push('Verification evidence does not match the complete simulated incident scope.');
+  const record=evaluateVerificationCheckRecord(latest,{nowMs,maxAgeMs});
+  const expires=timestamp(latest?.expires_at);
+  const fresh=record.fresh && finite(expires) && expires>=nowMs && expires>timestamp(latest?.observed_at);
+  const repair=repairStatus(db,incident,latest);
+  const newerHazard=latest && evaluateScopedSafety(db,incident,{nowMs}).samples.some(sample=>sample && (!finite(timestamp(sample.observed_at)) || (timestamp(sample.observed_at)>timestamp(latest.observed_at) && detectHazards({telemetry:sample}).hasHazard)));
+  if(newerHazard) tech.push('Newer unsafe or invalid telemetry invalidates passing verification.');
+  const reasons=[...tech];
+  if (!fresh) reasons.push('Verification is missing, stale, expired or invalid.');
+  if (!repair.ordered) reasons.push('Verification requires qualifying completed repair or a safe guided resolution, and correct evidence ordering.');
+  if (!repair.lockReleasedByEvidence) reasons.push('Safety lock requires later assigned technician completed repair and verification in the same incident scope.');
+  const passed=tech.length===0;
+  return {latest,passed,fresh,ordered:repair.ordered,lockClear:repair.lockReleasedByEvidence && (flag(incident.safety_locked) ? passed && fresh : true),reasons,stale:attempts.filter(r=>!evaluateVerificationCheckRecord(r,{nowMs,maxAgeMs}).fresh).length};
+}
 
-  const latestCheck = db
-    .prepare(
-      `SELECT * FROM verification_checks
-       WHERE incident_id = ?
-       ORDER BY observed_at DESC, rowid DESC
-       LIMIT 1`
-    )
-    .get(incident.id);
+export function evaluateVerificationGate(db,incident,options={}) {
+  const e=evidenceStatus(db,incident,options);
+  return {allowed:Boolean(e.latest && e.passed && e.fresh && e.ordered && e.lockClear),reasons:e.reasons,latest_check:e.latest,is_fresh:e.fresh,stale_checks_ignored:e.stale};
+}
 
-  const latestConfirmation = db
-    .prepare(
-      `SELECT * FROM human_confirmations
-       WHERE incident_id = ?
-       ORDER BY confirmed_at DESC, rowid DESC
-       LIMIT 1`
-    )
-    .get(incident.id);
-
-  const reasons = [];
-
-  // 1. verification_present
-  const verificationPresent = Boolean(latestCheck);
-  if (!verificationPresent) {
-    reasons.push('No post-repair verification check present.');
-  }
-
-  // 2. verification_passed (technical fields)
-  let verificationPassed = false;
-  if (latestCheck) {
-    const techReasons = evaluateTechnicalCheckFields(latestCheck);
-    verificationPassed = techReasons.length === 0;
-    for (const r of techReasons) {
-      reasons.push(r);
-    }
-  }
-
-  // 3. verification_fresh
-  let verificationFresh = false;
-  let checkObservedMs = NaN;
-  if (latestCheck) {
-    checkObservedMs = Date.parse(latestCheck.observed_at);
-    if (!Number.isFinite(checkObservedMs)) {
-      reasons.push('Latest verification check has an invalid observed_at timestamp.');
-    } else {
-      const ageMs = nowMs - checkObservedMs;
-      const ageMin = round1(ageMs / 60000);
-      if (ageMs < -FUTURE_SKEW_TOLERANCE_MS) {
-        reasons.push(
-          `Latest verification check timestamp is in the future (${Math.abs(ageMin)} min ahead).`
-        );
-      } else if (ageMs > maxAgeMs) {
-        const maxMin = round1(maxAgeMs / 60000);
-        reasons.push(
-          `Latest verification check is stale (${ageMin} min old; exceeds ${maxMin} min freshness limit).`
-        );
-      } else {
-        verificationFresh = true;
-      }
-    }
-  }
-
-  // 4. verification_newer_than_repair
-  let verificationNewerThanRepair = false;
-  if (latestCheck && Number.isFinite(checkObservedMs)) {
-    if (!latestRepair) {
-      verificationNewerThanRepair = true;
-    } else {
-      const repairMs = Date.parse(latestRepair.created_at);
-      if (Number.isFinite(repairMs) && checkObservedMs > repairMs) {
-        verificationNewerThanRepair = true;
-      } else {
-        reasons.push(
-          `Latest verification check (${latestCheck.observed_at}) predates or equals latest repair log (${latestRepair.created_at}).`
-        );
-      }
-    }
-  }
-
-  // 5. no_safety_lock
-  let noSafetyLock = true;
-  if (isTruthyFlag(incident.safety_locked)) {
-    const latestSafetyLock = db
-      .prepare(
-        `SELECT * FROM evidence
-         WHERE incident_id = ? AND type = 'SAFETY_LOCK'
-         ORDER BY created_at DESC, rowid DESC
-         LIMIT 1`
-      )
-      .get(incident.id);
-
-    const lockTimestamp = latestSafetyLock ? latestSafetyLock.created_at : incident.created_at;
-    const lockMs = Date.parse(lockTimestamp);
-
-    const techRepairAfterLock = db
-      .prepare(
-        `SELECT * FROM evidence
-         WHERE incident_id = ? AND type = 'REPAIR_LOG' AND actor_role = 'technician'
-         ORDER BY created_at DESC, rowid DESC
-         LIMIT 1`
-      )
-      .get(incident.id);
-
-    const techRepairMs = techRepairAfterLock ? Date.parse(techRepairAfterLock.created_at) : NaN;
-    const hasPostLockTechRepair =
-      Number.isFinite(techRepairMs) && Number.isFinite(lockMs) && techRepairMs > lockMs;
-    const hasPostLockFreshPass =
-      verificationPassed &&
-      verificationFresh &&
-      Number.isFinite(checkObservedMs) &&
-      Number.isFinite(lockMs) &&
-      checkObservedMs > lockMs &&
-      hasPostLockTechRepair &&
-      checkObservedMs > techRepairMs;
-
-    if (!hasPostLockFreshPass) {
-      noSafetyLock = false;
-      reasons.push(
-        `Safety lock is active since ${lockTimestamp}; requires a technician REPAIR_LOG and a newer fresh passing verification check after the safety lock timestamp.`
-      );
-    }
-  }
-
-  // 6. state_ready_to_close
-  const stateReadyToClose = incident.state === 'VERIFIED';
-  if (!stateReadyToClose) {
-    reasons.push(
-      `Incident state is ${incident.state} (must be VERIFIED before closure).`
-    );
-  }
-
-  // 7. human_confirmation_approved
-  let humanConfirmationApproved = false;
-  if (!latestConfirmation) {
-    reasons.push('Missing human closure confirmation (APPROVE with attestation required).');
-  } else {
-    const confRoleOk = HUMAN_ROLES.includes(latestConfirmation.role);
-    const confDecisionOk = latestConfirmation.decision === 'APPROVE';
-    const confAttestationOk = isTruthyFlag(latestConfirmation.attestation);
-    const confMs = Date.parse(latestConfirmation.confirmed_at);
-    const confAfterCheck =
-      verificationPresent &&
-      Number.isFinite(checkObservedMs) &&
-      Number.isFinite(confMs) &&
-      confMs >= checkObservedMs;
-
-    if (!confRoleOk) {
-      reasons.push(
-        `Confirmation role "${latestConfirmation.role}" is not an authorized human role.`
-      );
-    }
-    if (!confDecisionOk) {
-      reasons.push(
-        `Latest human confirmation decision is "${latestConfirmation.decision}" (APPROVE required).`
-      );
-    }
-    if (!confAttestationOk) {
-      reasons.push('Human confirmation attestation checkbox is not confirmed.');
-    }
-    if (verificationPresent && !confAfterCheck) {
-      reasons.push(
-        `Human confirmation (${latestConfirmation.confirmed_at}) predates latest verification check (${latestCheck.observed_at}).`
-      );
-    }
-
-    humanConfirmationApproved =
-      confRoleOk && confDecisionOk && confAttestationOk && confAfterCheck;
-  }
-
-  const checks = {
-    verification_present: verificationPresent,
-    verification_passed: verificationPassed,
-    verification_fresh: verificationFresh,
-    verification_newer_than_repair: verificationNewerThanRepair,
-    no_safety_lock: noSafetyLock,
-    state_ready_to_close: stateReadyToClose,
-    human_confirmation_approved: humanConfirmationApproved,
-  };
-
-  const allowed = Object.values(checks).every(Boolean);
-
-  return {
-    allowed,
-    reasons,
-    checks,
-    latest_check: latestCheck || null,
-    latest_confirmation: latestConfirmation || null,
-  };
+export function evaluateClosureGate(db,incident,options={}) {
+  const e=evidenceStatus(db,incident,options);
+  const confirmation=db.prepare('SELECT * FROM human_confirmations WHERE incident_id=? ORDER BY rowid DESC LIMIT 1').get(incident.id)||null;
+  const confTime=timestamp(confirmation?.confirmed_at),checkTime=timestamp(e.latest?.observed_at);
+  const confirmed=Boolean(confirmation && e.latest && confirmation.verification_check_id===e.latest.id && HUMAN_ROLES.includes(confirmation.role) && confirmation.decision==='APPROVE' && flag(confirmation.attestation) && finite(confTime) && finite(checkTime) && confTime>=checkTime && confTime<=(options.nowMs??Date.now())+SKEW_MS);
+  const checks={verification_present:Boolean(e.latest),verification_passed:e.passed,verification_fresh:e.fresh,verification_newer_than_repair:e.ordered,no_safety_lock:e.lockClear,state_ready_to_close:incident.state==='VERIFIED',human_confirmation_approved:confirmed};
+  const reasons=[...e.reasons];
+  if (!checks.state_ready_to_close) reasons.push('Incident must be VERIFIED before closure.');
+  if (!confirmed) reasons.push('Human approval with attestation must reference the exact latest verification.');
+  return {allowed:Object.values(checks).every(Boolean),reasons,checks,latest_check:e.latest,latest_confirmation:confirmation};
 }

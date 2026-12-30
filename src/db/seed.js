@@ -240,7 +240,7 @@ export function seedDatabase(db, { now = Date.now(), skipIfPopulated = true } = 
     .run('chk_1003_1', inc3Id, ts(100));
 
   db.prepare(`INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at) VALUES (?, ?, 'REPAIR_LOG', 'technician', 'Arjun Mehta', ?, ?, ?)`)
-    .run('ev_1003_repair', inc3Id, 'Replaced bay B1 cooling fan filter and power relay; ran initial bench power-on.', JSON.stringify({ parts_replaced: ['Fan Filter FF-48', 'Power Relay 30A'], photo_ref: 'sim://repair-b1-relay.jpg' }), ts(18));
+    .run('ev_1003_repair', inc3Id, 'Replaced bay B1 cooling fan filter and power relay; ran initial bench power-on.', JSON.stringify({ parts_replaced: ['Fan Filter FF-48', 'Power Relay 30A'], photo_ref: 'sim://repair-b1-relay.jpg', phase: 'COMPLETED', ready_for_verification: true, affected_bay_ids: ['B1'] }), ts(18));
 
   // STALE PASSING CHECK (45 min ago — older than repair AND outside 15 min freshness SLA!)
   db.prepare(`
@@ -270,7 +270,8 @@ export function seedDatabase(db, { now = Date.now(), skipIfPopulated = true } = 
   const seedAudit = [
     { incidentId: null, eventType: 'SYSTEM_SEEDED', fromState: null, toState: null, actorRole: 'system', actorName: 'StationPulse Seed', payload: { stations: 5, scenarios: ['INC-1001', 'INC-1002', 'INC-1003'] }, createdAt: ts(120) },
     { incidentId: inc3Id, eventType: 'INCIDENT_CREATED', fromState: null, toState: 'REPORTED', actorRole: 'partner', actorName: 'Vikram Patel', payload: { code: 'INC-1003', station_id: 'STN-NCR-03', bays: ['B1'] }, createdAt: ts(115) },
-    { incidentId: inc3Id, eventType: 'STATE_CHANGED', fromState: 'REPORTED', toState: 'GUIDED_CHECKS', actorRole: 'agent', actorName: 'Triage Stream', payload: { reason: 'Non-invasive battery swap check queued' }, createdAt: ts(112) },
+    { incidentId: inc3Id, eventType: 'STATE_CHANGED', fromState: 'REPORTED', toState: 'TRIAGING', actorRole: 'agent', actorName: 'Triage Stream', payload: { reason: 'Start triage' }, createdAt: ts(113) },
+    { incidentId: inc3Id, eventType: 'STATE_CHANGED', fromState: 'TRIAGING', toState: 'GUIDED_CHECKS', actorRole: 'agent', actorName: 'Triage Stream', payload: { reason: 'Non-invasive battery swap check queued' }, createdAt: ts(112) },
     { incidentId: inc3Id, eventType: 'STATE_CHANGED', fromState: 'GUIDED_CHECKS', toState: 'ESCALATED', actorRole: 'agent', actorName: 'Diagnostics Stream', payload: { reason: 'Known-good pack also failed charge check' }, createdAt: ts(98) },
     { incidentId: inc3Id, eventType: 'TECH_ASSIGNED', fromState: 'ESCALATED', toState: 'TECH_ASSIGNED', actorRole: 'ops', actorName: 'Priya Nair (Ops)', payload: { technician: 'Arjun Mehta', eta_minutes: 25 }, createdAt: ts(90) },
     { incidentId: inc3Id, eventType: 'STATE_CHANGED', fromState: 'TECH_ASSIGNED', toState: 'IN_REPAIR', actorRole: 'technician', actorName: 'Arjun Mehta', payload: { note: 'On-site inspection started' }, createdAt: ts(60) },

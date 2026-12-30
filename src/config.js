@@ -37,3 +37,7 @@ export const CONFIG = {
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
   LLM_TIMEOUT_MS: Number(process.env.STATIONPULSE_LLM_TIMEOUT_MS || 6000),
 };
+
+for (const name of ["MAX_TELEMETRY_AGE_MS", "MAX_VERIFICATION_CHECK_AGE_MS", "DUPLICATE_REPORT_WINDOW_MS", "LLM_TIMEOUT_MS"]) {
+  if (!Number.isFinite(CONFIG[name]) || CONFIG[name] <= 0) throw new Error(`Invalid positive finite configuration: ${name}`);
+}

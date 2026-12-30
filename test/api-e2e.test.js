@@ -195,6 +195,7 @@ describe('StationPulse REST API End-to-End', () => {
 
       // 5. Attempt confirmation as 'agent' -> MUST fail 400
       const agentConfirm = await apiJson(baseUrl, 'POST', '/api/incidents/INC-1001/confirm', {
+        verification_check_id: verRes.json.data.verification_check.id,
         confirmed_by: 'StationPulse Bot',
         role: 'agent',
         decision: 'APPROVE',
@@ -206,6 +207,7 @@ describe('StationPulse REST API End-to-End', () => {
 
       // 6. Confirm as human partner with attestation: true -> 200
       const partnerConfirm = await apiJson(baseUrl, 'POST', '/api/incidents/INC-1001/confirm', {
+        verification_check_id: verRes.json.data.verification_check.id,
         confirmed_by: 'Rajesh Kumar',
         role: 'partner',
         decision: 'APPROVE',

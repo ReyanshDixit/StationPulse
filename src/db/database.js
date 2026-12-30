@@ -3,6 +3,53 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { CONFIG } from '../config.js';
+import { INCIDENT_STATES, canTransition } from '../shared/state-machine.js';
+import { evaluateClosureGate, sameBayScope } from '../domain/closure-gate.js';
+
+const closurePermits = new WeakMap();
+const transactionDepth = new WeakMap();
+let savepointCounter = 0;
+
+export function withTransaction(db, operation) {
+  const depth = transactionDepth.get(db) || 0;
+  const name = `sp_${++savepointCounter}`;
+  db.exec(depth ? `SAVEPOINT ${name}` : 'BEGIN IMMEDIATE');
+  transactionDepth.set(db, depth + 1);
+  try {
+    const result = operation();
+    if (result && typeof result.then === 'function') throw new Error('Transaction callback must be synchronous');
+    db.exec(depth ? `RELEASE ${name}` : 'COMMIT');
+    return result;
+  } catch (error) {
+    try { db.exec(depth ? `ROLLBACK TO ${name}; RELEASE ${name}` : 'ROLLBACK'); } catch {}
+    throw error;
+  } finally { transactionDepth.set(db, depth); }
+}
+
+export function isClosureAuthorized(db, incidentId, stationId, bayIds) {
+  const permit = closurePermits.get(db);
+  return Boolean(permit && permit.id === incidentId && permit.station_id === stationId && sameBayScope(permit.affected_bay_ids_json, bayIds));
+}
+
+export function withAuthorizedClosure(db, incidentId, operation) {
+  return withTransaction(db, () => {
+    const row = db.prepare('SELECT * FROM incidents WHERE id=?').get(incidentId);
+    const gate = row && evaluateClosureGate(db, row);
+    if (!row || !gate.allowed || !verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw Object.assign(new Error('Closure authorization denied: invalid evidence or audit history'),{statusCode:409,code:'CLOSURE_GATE_BLOCKED'});
+    const bays = safeJsonParse(row.affected_bay_ids_json, []);
+    const overlap = db.prepare("SELECT affected_bay_ids_json FROM incidents WHERE station_id=? AND id!=? AND state!='CLOSED'").all(row.station_id,row.id).some(other => safeJsonParse(other.affected_bay_ids_json, []).some(bay=>bays.includes(bay)));
+    if (overlap) throw Object.assign(new Error('Another active incident affects a requested bay'),{statusCode:409,code:'BAY_OVERLAP'});
+    closurePermits.set(db,row);
+    try {
+      const out = operation(row,gate);
+      const final=db.prepare('SELECT state,safety_locked,restored_at FROM incidents WHERE id=?').get(row.id);
+      if (final?.state!=='CLOSED' || final.safety_locked!==0 || !final.restored_at || !bays.every(b=>db.prepare('SELECT status FROM bays WHERE station_id=? AND bay_code=?').get(row.station_id,b)?.status==='AVAILABLE')) throw new Error('Closure business postcondition failed');
+      if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw new Error('Closure audit postcondition failed');
+      return out;
+    } finally { closurePermits.delete(db); }
+  });
+}
+
 
 let singletonDb = null;
 
@@ -32,6 +79,12 @@ export function initDatabase(dbPath = CONFIG.DB_PATH) {
   }
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA recursive_triggers = ON;');
+  db.function('sp_audit_hash', (prevHash,eventId,incidentId,eventType,fromState,toState,actorRole,actorName,payloadJson,createdAt)=>computeAuditHash({prevHash,eventId,incidentId,eventType,fromState,toState,actorRole,actorName,payloadJson,createdAt}));
+  db.function('sp_known_state', state => Number(INCIDENT_STATES.includes(state)));
+  db.function('sp_allowed_transition', (from, to) => Number(canTransition(from,to)));
+  db.function('sp_can_close', id => Number(closurePermits.get(db)?.id === id));
+  db.function('sp_can_restore', (station, bay) => { const permit=closurePermits.get(db); return Number(Boolean(permit && permit.station_id===station && safeJsonParse(permit.affected_bay_ids_json,[]).includes(bay))); });
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
   }
@@ -59,16 +112,10 @@ export function closeDb() {
 }
 
 export function resetDatabaseFile(dbPath = CONFIG.DB_PATH) {
-  if (singletonDb && dbPath === CONFIG.DB_PATH) {
-    singletonDb.close();
-    singletonDb = null;
+  if (dbPath !== ':memory:' && ['', '-wal', '-shm'].some(suffix => fs.existsSync(`${dbPath}${suffix}`))) {
+    throw new Error('In-place reset would erase audit history. Use STATIONPULSE_DB_PATH with a fresh local simulation database.');
   }
-  if (dbPath !== ':memory:') {
-    for (const suffix of ['', '-wal', '-shm']) {
-      const target = `${dbPath}${suffix}`;
-      if (fs.existsSync(target)) fs.unlinkSync(target);
-    }
-  }
+  if (singletonDb && dbPath === CONFIG.DB_PATH) { singletonDb.close(); singletonDb=null; }
   const db = initDatabase(dbPath);
   if (dbPath === CONFIG.DB_PATH) {
     singletonDb = db;
@@ -89,6 +136,8 @@ export function appendAuditEvent(db, {
   payload = {},
   createdAt = new Date().toISOString(),
 }) {
+  return withTransaction(db, () => {
+  if (!verifyAuditChain(db).valid) throw new Error("Cannot append to a corrupt audit chain");
   const lastRow = db.prepare('SELECT event_hash FROM audit_events ORDER BY seq DESC LIMIT 1').get();
   const prevHash = lastRow ? lastRow.event_hash : 'GENESIS';
   const eventId = generateId('evt');
@@ -125,6 +174,7 @@ export function appendAuditEvent(db, {
     event_hash: eventHash,
     created_at: createdAt,
   };
+  });
 }
 
 /**
@@ -170,6 +220,27 @@ export function verifyAuditChain(db) {
     head_hash: expectedPrev,
     verified_at: new Date().toISOString(),
   };
+}
+
+export function verifyAuditHistory(db) {
+  const stateById = new Map();
+  const incidents = new Map(db.prepare('SELECT id,state FROM incidents').all().map(r=>[r.id,r.state]));
+  for (const row of db.prepare('SELECT * FROM audit_events ORDER BY seq').all()) {
+    const fail = reason => ({valid:false,broken_at_seq:row.seq,reason});
+    if (typeof row.created_at !== 'string' || !Number.isFinite(Date.parse(row.created_at))) return fail('Invalid audit timestamp');
+    if (row.incident_id === null) {
+      if (row.from_state !== null || row.to_state !== null) return fail('Global event includes incident states');
+      continue;
+    }
+    if (!incidents.has(row.incident_id)) return fail('Unknown incident in audit history');
+    const previous=stateById.get(row.incident_id);
+    if (previous === undefined) {
+      if (row.event_type !== 'INCIDENT_CREATED' || row.from_state !== null || row.to_state !== 'REPORTED') return fail('Missing incident creation anchor');
+    } else if (row.event_type === 'INCIDENT_CREATED' || row.from_state !== previous || (row.to_state !== previous && !canTransition(previous,row.to_state))) return fail('Illegal or discontinuous audit transition');
+    stateById.set(row.incident_id,row.to_state);
+  }
+  for (const [id,state] of incidents) if (stateById.get(id)!==state) return {valid:false,reason:`Persisted incident state mismatches replay: ${id}`};
+  return {valid:true,total_incidents:incidents.size};
 }
 
 export function safeJsonParse(raw, fallback = null) {

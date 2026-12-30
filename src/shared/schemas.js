@@ -81,19 +81,19 @@ export function validateSchema(schema, value, path = '$') {
       const props = schema.properties || {};
       const required = schema.required || [];
       for (const reqKey of required) {
-        if (!(reqKey in value) || value[reqKey] === undefined) {
+        if (!Object.hasOwn(value, reqKey) || value[reqKey] === undefined) {
           errors.push(`${path}.${reqKey}: required field missing`);
         }
       }
       if (schema.additionalProperties === false) {
         for (const key of Object.keys(value)) {
-          if (!(key in props)) {
+          if (!Object.hasOwn(props, key)) {
             errors.push(`${path}.${key}: unexpected property`);
           }
         }
       }
       for (const [key, propSchema] of Object.entries(props)) {
-        if (key in value && value[key] !== undefined) {
+        if (Object.hasOwn(value, key) && value[key] !== undefined) {
           const res = validateSchema(propSchema, value[key], `${path}.${key}`);
           errors.push(...res.errors);
         }
@@ -256,9 +256,10 @@ export const SCHEMAS = {
   confirmClosure: {
     type: 'object',
     additionalProperties: false,
-    required: ['confirmed_by', 'role', 'decision', 'attestation'],
+    required: ['confirmed_by', 'role', 'decision', 'attestation', 'verification_check_id'],
     properties: {
       confirmed_by: { type: 'string', minLength: 2, maxLength: 80 },
+      verification_check_id: { type: 'string', minLength: 3, maxLength: 60 },
       role: { type: 'string', enum: HUMAN_ROLES },
       decision: { type: 'string', enum: ['APPROVE', 'REJECT'] },
       attestation: { type: 'boolean' },

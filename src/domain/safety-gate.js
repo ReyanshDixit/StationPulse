@@ -71,7 +71,8 @@ export function detectHazards({ text = '', symptoms = [], telemetry = null } = {
   }
 
   if (telemetry && typeof telemetry === 'object') {
-    const packTemp = Number(telemetry.pack_temp_c);
+    const packTemp = telemetry.pack_temp_c;
+    if (typeof packTemp !== 'number' || !Number.isFinite(packTemp)) addFlag('INVALID_TELEMETRY', 'CRITICAL', 'Simulated measurement unavailable or invalid.');
     if (Number.isFinite(packTemp) && packTemp > CONFIG.MAX_SAFE_TEMP_C) {
       addFlag(
         'HIGH_TEMP_SPIKE',
@@ -82,7 +83,8 @@ export function detectHazards({ text = '', symptoms = [], telemetry = null } = {
 
     const mainsVoltage = telemetry.mains_voltage_v;
     if (mainsVoltage !== null && mainsVoltage !== undefined) {
-      const mv = Number(mainsVoltage);
+      const mv = mainsVoltage;
+      if (typeof mv !== 'number' || !Number.isFinite(mv) || mv < 0) addFlag('INVALID_TELEMETRY', 'CRITICAL', 'Simulated measurement unavailable or invalid.');
       if (Number.isFinite(mv)) {
         if (mv === 0) {
           addFlag(
@@ -104,7 +106,7 @@ export function detectHazards({ text = '', symptoms = [], telemetry = null } = {
           );
         }
       }
-    }
+    } else { addFlag('INVALID_TELEMETRY', 'CRITICAL', 'Simulated measurement unavailable or invalid.'); }
   }
 
   const safetyLock = flags.some((f) => f.severity === 'CRITICAL');
@@ -134,7 +136,7 @@ export function validateRecommendedChecks(checkIds) {
   const seenApproved = new Set();
 
   for (const id of checkIds) {
-    if (typeof id !== 'string' || !APPROVED_CHECK_MAP[id]) {
+    if (typeof id !== 'string' || !Object.hasOwn(APPROVED_CHECK_MAP, id)) {
       const label = String(id);
       rejectedIds.push(id);
       reasons.push(`Check ID "${label}" is not in the approved non-invasive check catalog.`);
@@ -195,7 +197,7 @@ export function validateAgentTextSafety(text) {
  *  - power outage persisting > 10 minutes
  */
 export function shouldEscalate({
-  confidence = 1,
+  confidence = null,
   failedChecksCount = 0,
   failedVerificationsCount = 0,
   safetyResult = null,
@@ -240,8 +242,11 @@ export function shouldEscalate({
   }
 
   // 2. Low agent confidence
-  const conf = confidence === null || confidence === undefined ? null : Number(confidence);
-  if (conf !== null && Number.isFinite(conf) && conf < CONFIG.MIN_AGENT_CONFIDENCE) {
+  const conf = typeof confidence === 'number' ? confidence : null;
+  if (conf === null || !Number.isFinite(conf) || conf < 0 || conf > 1) {
+    reasons.push('Agent confidence is missing or invalid; requires review.');
+    upgradePriority('P2_URGENT');
+  } else if (conf < CONFIG.MIN_AGENT_CONFIDENCE) {
     reasons.push(
       `Agent confidence (${conf.toFixed(2)}) is below threshold (${CONFIG.MIN_AGENT_CONFIDENCE.toFixed(2)}).`
     );
@@ -265,7 +270,7 @@ export function shouldEscalate({
   }
 
   // 5. Stale telemetry on power/thermal/charger fault with uncertainty
-  const uncertain = conf === null || (Number.isFinite(conf) && conf < 0.75);
+  const uncertain = conf === null || !Number.isFinite(conf) || conf < 0.75;
   if (
     telemetryFresh === false &&
     TELEMETRY_SENSITIVE_CATEGORIES.has(category) &&
@@ -307,4 +312,16 @@ export function shouldEscalate({
     reasons,
     priority,
   };
+}
+
+export function evaluateScopedSafety(db,incident,{text='',nowMs=Date.now()}={}) {
+  let bays; try { bays=JSON.parse(incident.affected_bay_ids_json); } catch { bays=[]; }
+  if (!Array.isArray(bays) || !bays.length) return {fresh:false,hasHazard:false,safetyLock:false,flags:[],samples:[]};
+  const scoped=bays.map(bay=>db.prepare('SELECT * FROM telemetry_snapshots WHERE station_id=? AND bay_code=? ORDER BY observed_at DESC,rowid DESC LIMIT 1').get(incident.station_id,bay)||null);
+  const stationWide=db.prepare('SELECT * FROM telemetry_snapshots WHERE station_id=? AND bay_code IS NULL ORDER BY observed_at DESC,rowid DESC LIMIT 1').get(incident.station_id);
+  const samples=stationWide ? [...scoped,stationWide] : scoped;
+  const flags=new Map(detectHazards({text}).flags.map(f=>[f.code,f]));
+  for(const sample of samples) if(sample) for(const f of detectHazards({telemetry:sample}).flags)flags.set(f.code,f);
+  const fresh=scoped.every(sample=>{const time=Date.parse(sample?.observed_at);return Number.isFinite(time)&&nowMs-time>=-60000&&nowMs-time<=CONFIG.MAX_TELEMETRY_AGE_MS;});
+  return {fresh,hasHazard:flags.size>0,safetyLock:[...flags.values()].some(f=>f.severity==='CRITICAL'),flags:[...flags.values()],samples};
 }

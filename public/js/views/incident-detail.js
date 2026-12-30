@@ -584,6 +584,7 @@ export async function renderIncidentDetailView(container, incidentId, ctx) {
       handleAction(
         () =>
           api.confirmClosure(incidentId, {
+            verification_check_id: closureGate.latest_check?.id || verChecks[0]?.id,
             confirmed_by: e.target.confirmed_by.value.trim(),
             role: e.target.role.value,
             decision,
