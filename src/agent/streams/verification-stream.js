@@ -5,16 +5,22 @@
  */
 
 import { CONFIG } from '../../config.js';
-import { generateId, safeJsonParse } from '../../db/database.js';
+import { generateId, safeJsonParse, withTransaction, appendAuditEvent } from '../../db/database.js';
 import { evaluateVerificationGate } from '../../domain/closure-gate.js';
 import { generateDeterministicOutput } from '../llm-adapter.js';
-import { invokeTool } from '../tools.js';
+import { invokeTool, containsCredentialText } from '../tools.js';
+import { strict,text,count,bool,state,assertCurrentIncident,streamError } from './boundary.js';
+
+const VERIFICATION_SCHEMA=strict({check_id:text(60),mode:{type:'string',enum:['AUTO','FORCE_PASS','FORCE_FAIL','FORCE_STALE']},result:{type:'string',enum:['PASS','FAIL']},gate_allowed:bool,is_fresh:bool,stale_checks_ignored:count,failed_verifications_count:count,recommended_next_state:state});
 
 export function runVerificationStreamCore(
   db,
   incident,
   { actorRole = 'agent', actorName = 'Verification Stream', mode = 'AUTO', note = '' } = {}
 ) {
+  return withTransaction(db,()=>{
+  assertCurrentIncident(db,incident,['VERIFYING']);
+  if(!['agent','partner','ops','technician'].includes(actorRole)||typeof actorName!=='string'||!actorName.trim()||actorName.length>80||typeof note!=='string'||note.length>1000||containsCredentialText(actorName)||containsCredentialText(note)) throw streamError('VERIFICATION_CONTEXT_DENIED','Invalid simulated verification context.',400);
   const startMs = Date.now();
   const createdAt = new Date(startMs).toISOString();
   const agentRunId = generateId('run');
@@ -32,7 +38,7 @@ export function runVerificationStreamCore(
     input: {
       incident_id: incident.id,
       station_id: incident.station_id,
-      bay_ids: bayIds.length ? bayIds : ['B1'],
+      bay_ids: bayIds,
       mode,
     },
     incidentId: incident.id,
@@ -41,26 +47,14 @@ export function runVerificationStreamCore(
   });
 
   if (!toolRes.ok) {
-    const err = new Error(`Verification tool failed: ${toolRes.error}`);
+    const err = new Error('Simulated verification tool failed.');
     err.statusCode = 500;
     err.code = 'VERIFICATION_TOOL_FAILED';
     throw err;
   }
 
   const verificationCheck = toolRes.output;
-
-  // Apply explicit caller metadata/note when provided
-  if (note || actorRole !== 'agent' || actorName !== 'Verification Stream') {
-    const finalNote = note ? `${note} (${verificationCheck.note})` : verificationCheck.note;
-    db.prepare(`
-      UPDATE verification_checks
-      SET performed_by_role = ?, performed_by_name = ?, note = ?
-      WHERE id = ?
-    `).run(actorRole, actorName, finalNote, verificationCheck.id);
-    verificationCheck.performed_by_role = actorRole;
-    verificationCheck.performed_by_name = actorName;
-    verificationCheck.note = finalNote;
-  }
+  if(actorRole!=='agent') appendAuditEvent(db,{incidentId:incident.id,eventType:'VERIFICATION_REQUEST_RECORDED',fromState:incident.state,toState:incident.state,actorRole,actorName,payload:{verification_check_id:verificationCheck.id,mode,note},createdAt:new Date().toISOString()});
 
   const gate = evaluateVerificationGate(db, incident, { nowMs: Date.now() });
 
@@ -88,6 +82,7 @@ export function runVerificationStreamCore(
 
   const outRes = generateDeterministicOutput({
     input: {},
+    outputSchema: VERIFICATION_SCHEMA,
     fallbackBuilder: () => ({
       check_id: verificationCheck.id,
       mode,
@@ -146,4 +141,5 @@ export function runVerificationStreamCore(
     agent_run: agentRun,
     engine: outRes.engine,
   };
+  });
 }

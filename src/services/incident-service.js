@@ -14,7 +14,8 @@ import { assertValid, HUMAN_ROLES, SCHEMAS } from '../shared/schemas.js';
 import { ALLOWED_TRANSITIONS, assertTransition, canTransition } from '../shared/state-machine.js';
 import { detectHazards, evaluateScopedSafety } from '../domain/safety-gate.js';
 import { evaluateClosureGate, evaluateVerificationCheckRecord, evaluateVerificationGate } from '../domain/closure-gate.js';
-import { invokeTool } from '../agent/tools.js';
+import { invokeTool, containsCredentialText } from '../agent/tools.js';
+import { scopedStreamSafety } from '../agent/streams/boundary.js';
 import {
   runDiagnosticsAfterCheck,
   runTriageOrchestration,
@@ -27,6 +28,10 @@ import {
   getStationDetail,
   listStations,
 } from './station-service.js';
+
+function assertSyntheticPayload(payload) {
+  if (containsCredentialText(payload)) throw createHttpError(400, 'SYNTHETIC_DATA_REQUIRED', 'Credential-like or malformed values are not permitted in simulated records');
+}
 
 function defaultSeverityForCategory(category) {
   switch (category) {
@@ -308,7 +313,8 @@ function applySafetyLockAndEscalate(db, row, flags, actorRole, actorName, reason
   );
 
   let handoff = null;
-  if (!row.active_handoff_id) {
+  const existingHandoff = row.active_handoff_id && db.prepare('SELECT * FROM handoffs WHERE id = ? AND incident_id = ?').get(row.active_handoff_id, row.id);
+  if (!existingHandoff || existingHandoff.status === 'DRAFT') {
     const hoTool = invokeTool(db, {
       toolName: 'prepare_technician_handoff',
       incidentId: row.id,
@@ -317,24 +323,14 @@ function applySafetyLockAndEscalate(db, row, flags, actorRole, actorName, reason
         priority: 'P1_SAFETY',
         reason: reasonText,
         required_skills: ['High-voltage certified technician', 'Thermal imaging camera', 'LOTO kit'],
-        safety_precautions: [
-          'Do not reset tripped MCB/RCCB',
-          'Maintain >=2m exclusion perimeter',
-          'Inspect with thermal camera before touching enclosure',
-          'Wear Class 0 insulated gloves',
-        ],
+        safety_precautions: ['Simulated safety lock; human review required'],
       },
     });
-    if (hoTool?.ok && hoTool.output?.handoff_id) {
-      db.prepare('UPDATE incidents SET active_handoff_id = ?, updated_at = ? WHERE id = ?').run(
-        hoTool.output.handoff_id,
-        nowIso,
-        row.id,
-      );
-      handoff = hydrateHandoff(db.prepare('SELECT * FROM handoffs WHERE id = ?').get(hoTool.output.handoff_id));
-    }
+    if (!hoTool?.ok || !hoTool.output?.handoff_id) throw createHttpError(409, 'HANDOFF_FAILED', 'Bounded draft creation failed');
+    db.prepare('UPDATE incidents SET active_handoff_id = ?, updated_at = ? WHERE id = ?').run(hoTool.output.handoff_id, nowIso, row.id);
+    handoff = hydrateHandoff(db.prepare('SELECT * FROM handoffs WHERE id = ?').get(hoTool.output.handoff_id));
   } else {
-    handoff = hydrateHandoff(db.prepare('SELECT * FROM handoffs WHERE id = ?').get(row.active_handoff_id));
+    handoff = hydrateHandoff(existingHandoff);
   }
 
   appendAuditEvent(db, {
@@ -595,6 +591,7 @@ export function getIncidentBundle(db, idOrCode, { nowMs = Date.now() } = {}) {
 
 export async function createIncident(db, payload) {
   assertValid(SCHEMAS.createIncident, payload, 'createIncident');
+  assertSyntheticPayload(payload);
   if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed');
 
   const station = db.prepare('SELECT * FROM stations WHERE id = ?').get(payload.station_id);
@@ -779,6 +776,7 @@ export async function createIncident(db, payload) {
 
 export async function submitInfo(db, idOrCode, payload) {
   assertValid(SCHEMAS.submitInfo, payload, 'submitInfo');
+  assertSyntheticPayload(payload);
   if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed');
   const row = findIncidentRow(db, idOrCode);
   if (row.state === 'CLOSED') {
@@ -877,6 +875,7 @@ export function executeCheck(db,idOrCode,payload) {
 
 function executeCheckInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.executeCheck, payload, 'executeCheck');
+  assertSyntheticPayload(payload);
 
   const checkDef = APPROVED_CHECK_MAP[payload.check_id];
   if (!Object.hasOwn(APPROVED_CHECK_MAP, payload.check_id)) {
@@ -902,42 +901,18 @@ function executeCheckInternal(db, idOrCode, payload) {
   }
 
   if (!checkDef.categories.includes(row.category) || !['GUIDED_CHECKS','VERIFYING'].includes(row.state)) throw createHttpError(409,'CHECK_SCOPE_DENIED','Check is not applicable to incident category or state');
-  const safety=evaluateScopedSafety(db,row,{text:payload.note||''});
+  const safety=scopedStreamSafety(db,row,payload.note||'');
   if(safety.safetyLock){applySafetyLockAndEscalate(db,row,safety.flags,payload.actor_role,payload.actor_name,'Critical hazard detected before guided check');return {safety_denial:true};}
   if(!safety.fresh) throw createHttpError(409,'TELEMETRY_NOT_FRESH','Fresh scoped telemetry is required before guided checks');
-  const nowIso = new Date().toISOString();
-  const checkExecId = generateId('chk');
-
-  db.prepare(`
-    INSERT INTO check_executions (id, incident_id, check_id, title, instruction, outcome, actor_role, actor_name, note, observed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    checkExecId,
-    row.id,
-    checkDef.id,
-    checkDef.title,
-    checkDef.instruction,
-    payload.outcome,
-    payload.actor_role,
-    payload.actor_name,
-    payload.note || null,
-    nowIso,
-  );
-
+  const recorded = invokeTool(db, {
+    toolName: 'record_check_result', incidentId: row.id, actorRole: payload.actor_role,
+    input: { incident_id: row.id, check_id: checkDef.id, outcome: payload.outcome,
+      actor_role: payload.actor_role, actor_name: payload.actor_name, ...(payload.note === undefined ? {} : { note: payload.note }) },
+  });
+  if (!recorded.ok) throw createHttpError(409, 'CHECK_RECORD_FAILED', 'Bounded simulated check recording failed');
+  const checkExecId = recorded.output.id;
+  const nowIso = recorded.output.observed_at;
   const checkExecution = db.prepare('SELECT * FROM check_executions WHERE id = ?').get(checkExecId);
-
-  db.prepare(`
-    INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at)
-    VALUES (?, ?, 'CHECK_RESULT', ?, ?, ?, ?, ?)
-  `).run(
-    generateId('ev'),
-    row.id,
-    payload.actor_role,
-    payload.actor_name,
-    `Guided check ${checkDef.id} (${checkDef.title}): ${payload.outcome}${payload.note ? ` — ${payload.note}` : ''}`,
-    JSON.stringify({ check_execution_id: checkExecId, check_id: checkDef.id, outcome: payload.outcome, note: payload.note || '' }),
-    nowIso,
-  );
 
   db.prepare('UPDATE incidents SET updated_at = ? WHERE id = ?').run(nowIso, row.id);
 
@@ -995,16 +970,11 @@ function executeCheckInternal(db, idOrCode, payload) {
           priority: afterRow.severity === 'CRITICAL' ? 'P1_SAFETY' : 'P2_URGENT',
           reason: diagnostics.reason || `Escalated after guided check ${checkDef.id} (${payload.outcome})`,
           required_skills: ['Station charger diagnostics', 'Field repair kit'],
-          safety_precautions: ['Isolate bay breaker before service', 'Follow LOTO procedure'],
+          safety_precautions: ['Human review required; no external dispatch'],
         },
       });
-      if (hoTool?.ok && hoTool.output?.handoff_id) {
-        db.prepare('UPDATE incidents SET active_handoff_id = ?, updated_at = ? WHERE id = ?').run(
-          hoTool.output.handoff_id,
-          transitionTime,
-          afterRow.id,
-        );
-      }
+      if (!hoTool?.ok || !hoTool.output?.handoff_id) throw createHttpError(409, 'HANDOFF_FAILED', 'Bounded draft creation failed');
+      db.prepare('UPDATE incidents SET active_handoff_id = ?, updated_at = ? WHERE id = ?').run(hoTool.output.handoff_id, transitionTime, afterRow.id);
     }
 
     appendAuditEvent(db, {
@@ -1037,6 +1007,7 @@ export function escalateIncident(db,idOrCode,payload) {
 
 function escalateIncidentInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.escalateIncident, payload, 'escalateIncident');
+  assertSyntheticPayload(payload);
   const row = findIncidentRow(db, idOrCode);
   if (row.state === 'CLOSED') {
     throw createHttpError(409, 'TERMINAL_STATE', 'Cannot escalate a CLOSED incident.');
@@ -1071,16 +1042,17 @@ function escalateIncidentInternal(db, idOrCode, payload) {
 
   const affectedBayIds = safeJsonParse(row.affected_bay_ids_json, []);
   if (payload.safety_flag && affectedBayIds.length > 0) {
-    invokeTool(db, {
+    const lockResult = invokeTool(db, {
       toolName: 'update_bay_availability',
       incidentId: row.id,
       input: {
         station_id: row.station_id,
         bay_ids: affectedBayIds,
         status: 'LOCKED_SAFETY',
-        reason: `Manual safety escalation: ${payload.reason}`,
+        reason: 'Manual simulated safety escalation',
       },
     });
+    if (!lockResult.ok) throw createHttpError(409, 'LOCK_FAILED', 'Bounded simulated bay lock failed');
     db.prepare(`
       INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at)
       VALUES (?, ?, 'SAFETY_LOCK', ?, ?, ?, ?, ?)
@@ -1095,64 +1067,21 @@ function escalateIncidentInternal(db, idOrCode, payload) {
     );
   }
 
-  // Always create a DRAFT handoff — never auto-dispatch!
-  const toolResult = invokeTool(db, {
-    toolName: 'prepare_technician_handoff',
-    incidentId: row.id,
-    input: {
-      incident_id: row.id,
-      priority,
-      reason: payload.reason,
-      required_skills:
-        priority === 'P1_SAFETY'
-          ? ['High-voltage certified technician', 'Thermal imaging camera', 'LOTO kit']
-          : ['EV charger field technician', 'Multimeter & load bank'],
-      safety_precautions:
-        priority === 'P1_SAFETY'
-          ? ['Keep >=2m exclusion zone', 'Do not reset breaker', 'Wear insulated PPE']
-          : ['Isolate affected bay breaker before service'],
-    },
-  });
-
-  let handoff = null;
-  if (toolResult?.ok && toolResult.output?.handoff_id) {
-    db.prepare('UPDATE incidents SET active_handoff_id = ?, updated_at = ? WHERE id = ?').run(
-      toolResult.output.handoff_id,
-      nowIso,
-      row.id,
-    );
-    handoff = hydrateHandoff(db.prepare('SELECT * FROM handoffs WHERE id = ?').get(toolResult.output.handoff_id));
-  } else {
-    // Fallback safeguard if tool returned unexpected shape
-    const handoffId = generateId('ho');
-    db.prepare(`
-      INSERT INTO handoffs (
-        id, incident_id, priority, status, reason, required_skills_json, safety_precautions_json, dossier_json, created_at, updated_at
-      ) VALUES (?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?)
-    `).run(
-      handoffId,
-      row.id,
-      priority,
-      payload.reason,
-      JSON.stringify(['EV charger field technician']),
-      JSON.stringify(['Follow LOTO procedure']),
-      JSON.stringify({
-        incident_code: row.code,
-        station_id: row.station_id,
-        affected_bays: affectedBayIds,
-        reason: payload.reason,
-        auto_dispatched: false,
-      }),
-      nowIso,
-      nowIso,
-    );
-    db.prepare('UPDATE incidents SET active_handoff_id = ?, updated_at = ? WHERE id = ?').run(
-      handoffId,
-      nowIso,
-      row.id,
-    );
-    handoff = hydrateHandoff(db.prepare('SELECT * FROM handoffs WHERE id = ?').get(handoffId));
+  let handoff = row.active_handoff_id && hydrateHandoff(db.prepare('SELECT * FROM handoffs WHERE id = ? AND incident_id = ?').get(row.active_handoff_id, row.id));
+  let toolResult = null;
+  if (!handoff || handoff.status === 'DRAFT') {
+    toolResult = invokeTool(db, {
+      toolName: 'prepare_technician_handoff', incidentId: row.id,
+      input: { incident_id: row.id, priority, reason: payload.reason,
+        required_skills: ['Simulated station review'], safety_precautions: ['Human review required; no external dispatch'] },
+    });
+    if (!toolResult?.ok || !toolResult.output?.handoff_id) throw createHttpError(409, 'HANDOFF_FAILED', 'Bounded draft creation failed');
+    handoff = hydrateHandoff(db.prepare('SELECT * FROM handoffs WHERE id = ? AND incident_id = ?').get(toolResult.output.handoff_id, row.id));
+    if (handoff?.status !== 'DRAFT') throw createHttpError(409, 'HANDOFF_FAILED', 'Expected a valid simulated draft');
+  } else if (!['ASSIGNED', 'IN_PROGRESS'].includes(handoff.status)) {
+    throw createHttpError(409, 'HANDOFF_FAILED', 'Existing handoff is not active');
   }
+  db.prepare('UPDATE incidents SET active_handoff_id = ?, updated_at = ? WHERE id = ?').run(handoff.id, nowIso, row.id);
 
   appendAuditEvent(db, {
     incidentId: row.id,
@@ -1185,6 +1114,7 @@ export function assignTechnician(db,idOrCode,payload) {
 
 function assignTechnicianInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.assignTechnician, payload, 'assignTechnician');
+  assertSyntheticPayload(payload);
   if (payload.assigned_by_role !== 'ops') {
     throw createHttpError(403, 'FORBIDDEN_ROLE', 'Only human ops operators may assign technicians.');
   }
@@ -1194,46 +1124,21 @@ function assignTechnicianInternal(db, idOrCode, payload) {
 
   const nowIso = new Date().toISOString();
   const etaMinutes = payload.eta_minutes ?? 30;
-  let handoffId = row.active_handoff_id;
-
-  if (handoffId) {
-    const existingHo = db.prepare('SELECT id FROM handoffs WHERE id = ?').get(handoffId);
-    if (!existingHo) handoffId = null;
+  let draftRow = row.active_handoff_id && db.prepare('SELECT * FROM handoffs WHERE id = ? AND incident_id = ?').get(row.active_handoff_id, row.id);
+  if (!draftRow) {
+    const draft = invokeTool(db, {
+      toolName: 'prepare_technician_handoff', incidentId: row.id,
+      input: { incident_id: row.id, priority: row.safety_locked || row.severity === 'CRITICAL' ? 'P1_SAFETY' : 'P2_URGENT',
+        reason: 'Simulated human Ops assignment', required_skills: ['Field technician'], safety_precautions: ['Simulated review only'] },
+    });
+    if (!draft.ok) throw createHttpError(409, 'HANDOFF_FAILED', 'Bounded draft creation failed');
+    draftRow = db.prepare('SELECT * FROM handoffs WHERE id = ? AND incident_id = ?').get(draft.output.handoff_id, row.id);
   }
-
-  if (handoffId) {
-    db.prepare(`
-      UPDATE handoffs
-      SET status = 'ASSIGNED',
-          assigned_tech_name = ?,
-          assigned_by = ?,
-          eta_minutes = ?,
-          assigned_at = ?,
-          updated_at = ?
-      WHERE id = ?
-    `).run(payload.technician_name, payload.assigned_by, etaMinutes, nowIso, nowIso, handoffId);
-  } else {
-    handoffId = generateId('ho');
-    const priority = row.safety_locked === 1 || row.severity === 'CRITICAL' ? 'P1_SAFETY' : 'P2_URGENT';
-    db.prepare(`
-      INSERT INTO handoffs (
-        id, incident_id, priority, status, reason, required_skills_json, safety_precautions_json, dossier_json,
-        assigned_tech_name, assigned_by, eta_minutes, created_at, assigned_at, updated_at
-      ) VALUES (?, ?, ?, 'ASSIGNED', ?, '["Field technician"]', '["Follow LOTO procedure"]', ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      handoffId,
-      row.id,
-      priority,
-      payload.notes || 'Assigned directly by human Ops',
-      JSON.stringify({ incident_code: row.code, station_id: row.station_id, notes: payload.notes || '' }),
-      payload.technician_name,
-      payload.assigned_by,
-      etaMinutes,
-      nowIso,
-      nowIso,
-      nowIso,
-    );
-  }
+  if (!draftRow || !['DRAFT', 'ASSIGNED'].includes(draftRow.status)) throw createHttpError(409, 'HANDOFF_FAILED', 'No assignable simulated handoff');
+  const handoffId = draftRow.id;
+  db.prepare(`
+    UPDATE handoffs SET status = 'ASSIGNED', assigned_tech_name = ?, assigned_by = ?, eta_minutes = ?, assigned_at = ?, updated_at = ? WHERE id = ?
+  `).run(payload.technician_name, payload.assigned_by, etaMinutes, nowIso, nowIso, handoffId);
 
   db.prepare(`
     UPDATE incidents
@@ -1282,6 +1187,7 @@ export function startRepair(db,idOrCode,payload) {
 
 function startRepairInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.startRepair, payload, 'startRepair');
+  assertSyntheticPayload(payload);
   const row = findIncidentRow(db, idOrCode);
   assertTransition(row.state, 'IN_REPAIR', 'startRepair');
 
@@ -1333,6 +1239,7 @@ export function recordRepairEvidence(db,idOrCode,payload) {
 
 function recordRepairEvidenceInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.recordRepairEvidence, payload, 'recordRepairEvidence');
+  assertSyntheticPayload(payload);
   const row = findIncidentRow(db, idOrCode);
   if (row.state === 'CLOSED') {
     throw createHttpError(409, 'TERMINAL_STATE', 'Cannot record repair evidence on a CLOSED incident.');
@@ -1399,6 +1306,7 @@ export function runVerification(db,idOrCode,payload) {
 
 function runVerificationInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.runVerification, payload, 'runVerification');
+  assertSyntheticPayload(payload);
   const row = findIncidentRow(db, idOrCode);
   if (row.state === 'CLOSED') {
     throw createHttpError(409, 'TERMINAL_STATE', 'Cannot run verification on a CLOSED incident.');
@@ -1465,6 +1373,7 @@ function runVerificationInternal(db, idOrCode, payload) {
         is_fresh: gate.is_fresh,
         reasons: gate.reasons,
         stale_checks_ignored: gate.stale_checks_ignored,
+        ...(payload.note ? { simulation_request_note: payload.note } : {}),
       },
       createdAt: nowIso,
     });
@@ -1493,6 +1402,7 @@ export function confirmClosure(db,idOrCode,payload) {
 
 function confirmClosureInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.confirmClosure, payload, 'confirmClosure');
+  assertSyntheticPayload(payload);
   if (payload.role === 'agent' || !HUMAN_ROLES.includes(payload.role)) {
     throw createHttpError(
       403,
@@ -1583,6 +1493,7 @@ function confirmClosureInternal(db, idOrCode, payload) {
 
 export function closeIncident(db, idOrCode, payload) {
   assertValid(SCHEMAS.closeIncident, payload, 'closeIncident');
+  assertSyntheticPayload(payload);
   if (payload.actor_role === 'agent' || !HUMAN_ROLES.includes(payload.actor_role)) {
     throw createHttpError(403, 'AGENT_CANNOT_CLOSE', 'Only human roles may close an incident.');
   }

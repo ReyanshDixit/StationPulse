@@ -7,24 +7,69 @@ import { INCIDENT_STATES, canTransition } from '../shared/state-machine.js';
 import { evaluateClosureGate, sameBayScope } from '../domain/closure-gate.js';
 
 const closurePermits = new WeakMap();
-const transactionDepth = new WeakMap();
+const transactionFrames = new WeakMap();
+const transactionAuditTrust = new WeakMap();
 let savepointCounter = 0;
 
+export function isTransactionActive(db) {
+  return Boolean(transactionFrames.get(db)?.length);
+}
+
+export function hasTrustedTransactionAudit(db) {
+  return transactionAuditTrust.get(db) === true;
+}
+
+export function onTransactionRollback(db, callback) {
+  const frames = transactionFrames.get(db);
+  if (frames?.length) frames.at(-1).push(callback);
+}
+
 export function withTransaction(db, operation) {
-  const depth = transactionDepth.get(db) || 0;
+  const frames = transactionFrames.get(db) || [];
+  const depth = frames.length;
   const name = `sp_${++savepointCounter}`;
   db.exec(depth ? `SAVEPOINT ${name}` : 'BEGIN IMMEDIATE');
-  transactionDepth.set(db, depth + 1);
+  const rollbackActions = [];
+  frames.push(rollbackActions);
+  transactionFrames.set(db, frames);
+  if (!depth) {
+    try { transactionAuditTrust.set(db, verifyAuditChain(db).valid && verifyAuditHistory(db).valid); }
+    catch { transactionAuditTrust.set(db, false); }
+  }
   try {
     const result = operation();
     if (result && typeof result.then === 'function') throw new Error('Transaction callback must be synchronous');
     db.exec(depth ? `RELEASE ${name}` : 'COMMIT');
+    frames.pop();
+    if (depth) frames.at(-1).push(...rollbackActions);
     return result;
   } catch (error) {
-    try { db.exec(depth ? `ROLLBACK TO ${name}; RELEASE ${name}` : 'ROLLBACK'); } catch {}
+    let rollbackFailed = false;
+    let rollbackEnded = false;
+    try { db.exec(depth ? `ROLLBACK TO ${name}; RELEASE ${name}` : 'ROLLBACK'); }
+    catch (rollbackError) {
+      rollbackFailed = true;
+      rollbackEnded = !depth && (db.isTransaction === false || /no transaction is active/i.test(rollbackError?.message || ''));
+    } finally { frames.pop(); }
+    if (rollbackFailed && depth) {
+      for (const action of rollbackActions) frames.at(-1).push(action);
+    } else if (!rollbackFailed || rollbackEnded) {
+      for (const action of rollbackActions) {
+        try { action(); }
+        catch { console.error(JSON.stringify({ event: 'rollback_diagnostic_failed' })); }
+      }
+    } else {
+      console.error(JSON.stringify({ event: 'transaction_rollback_unavailable', pending_diagnostics: rollbackActions.length }));
+    }
     throw error;
-  } finally { transactionDepth.set(db, depth); }
+  } finally {
+    if (!frames.length) {
+      transactionFrames.delete(db);
+      transactionAuditTrust.delete(db);
+    }
+  }
 }
+
 
 export function isClosureAuthorized(db, incidentId, stationId, bayIds) {
   const permit = closurePermits.get(db);

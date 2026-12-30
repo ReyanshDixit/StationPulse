@@ -5,12 +5,18 @@
  */
 
 import { CONFIG } from '../../config.js';
-import { generateId, safeJsonParse } from '../../db/database.js';
+import { generateId, safeJsonParse, withTransaction } from '../../db/database.js';
 import { validateAgentTextSafety } from '../../domain/safety-gate.js';
 import { generateDeterministicOutput } from '../llm-adapter.js';
 import { invokeTool } from '../tools.js';
+import { strict,text,nullableText,count,strings,assertCurrentIncident,scopedStreamSafety,streamError } from './boundary.js';
+
+const DRIVER_SCHEMA=strict({affected_slots_per_hr:count,bay_status_applied:{type:'string',enum:['UNAVAILABLE','LOCKED_SAFETY']},affected_bays:strings(8,20),top_alternative:nullableText(40),alternatives_count:count,fresh_alternatives_count:count,advisory:text(600)});
 
 export function runDriverImpactStream(db, incident, { safetyLock = false, reason = '' } = {}) {
+  return withTransaction(db,()=>{
+  assertCurrentIncident(db,incident,['TRIAGING']);
+  safetyLock=scopedStreamSafety(db,incident).safetyLock;
   const startMs = Date.now();
   const createdAt = new Date(startMs).toISOString();
   const agentRunId = generateId('run');
@@ -27,15 +33,11 @@ export function runDriverImpactStream(db, incident, { safetyLock = false, reason
   const swapsPerBay = station?.swaps_per_bay_per_hour || CONFIG.SWAPS_PER_BAY_PER_HOUR;
   const affectedCapacitySlots = affectedBays.length * swapsPerBay;
   const bayStatusApplied = safetyLock ? 'LOCKED_SAFETY' : 'UNAVAILABLE';
-  const bayReason =
-    reason ||
-    (safetyLock
-      ? `${incident.code}: Safety lock — hazard detected during triage.`
-      : `${incident.code}: Bay marked unavailable pending diagnosis/repair.`);
+  const bayReason=safetyLock ? 'Simulated safety lock — hazard detected during triage.' : 'Simulated bay unavailable pending diagnosis or repair.';
 
   // Mark affected bays via bounded tool
   if (affectedBays.length > 0) {
-    invokeTool(db, {
+    const bayResult=invokeTool(db, {
       toolName: 'update_bay_availability',
       input: {
         station_id: incident.station_id,
@@ -46,6 +48,7 @@ export function runDriverImpactStream(db, incident, { safetyLock = false, reason
       incidentId: incident.id,
       agentRunId,
     });
+    if(!bayResult.ok || bayResult.output.updated_count!==affectedBays.length || bayResult.output.updated_bays.some(bay=>bay.new_status!==bayStatusApplied)) throw streamError('BAY_UPDATE_DENIED','Simulated bay status update did not complete.');
   }
 
   // Rank nearby stations via bounded tool
@@ -60,14 +63,15 @@ export function runDriverImpactStream(db, incident, { safetyLock = false, reason
   });
 
   const alternatives = altRes.ok ? altRes.output.alternatives : [];
-  const topAlternative = altRes.ok ? altRes.output.top_recommendation : null;
+  const topAlternative = altRes.ok && altRes.output.top_recommendation?.telemetry_fresh ? altRes.output.top_recommendation : null;
 
   const advisory = topAlternative
-    ? `Marked ${affectedBays.length} bay(s) ${bayStatusApplied} (${affectedCapacitySlots} swaps/hr sim capacity impacted). Rerouting drivers to ${topAlternative.name} (${topAlternative.ready_batteries_count} ready packs, ~${topAlternative.eta_minutes} min).`
-    : `Marked ${affectedBays.length} bay(s) ${bayStatusApplied} (${affectedCapacitySlots} swaps/hr sim capacity impacted). No fresh backup stations currently meet ready-pack criteria; advise drivers to check live map before arrival.`;
+    ? `Marked ${affectedBays.length} bay(s) ${bayStatusApplied} (${affectedCapacitySlots} swaps/hr sim capacity impacted). Suggested simulated backup station (${topAlternative.ready_batteries_count} ready packs, ~${topAlternative.eta_minutes} min).`
+    : `Marked ${affectedBays.length} bay(s) ${bayStatusApplied} (${affectedCapacitySlots} swaps/hr sim capacity impacted). ${altRes.ok ? 'No fresh backup station meets ready-pack criteria.' : 'Backup station data unavailable.'} Human review required.`;
 
   const outRes = generateDeterministicOutput({
     input: {},
+    outputSchema: DRIVER_SCHEMA,
     fallbackBuilder: () => ({
       affected_slots_per_hr: affectedCapacitySlots,
       bay_status_applied: bayStatusApplied,
@@ -81,10 +85,10 @@ export function runDriverImpactStream(db, incident, { safetyLock = false, reason
 
   const textSafety = validateAgentTextSafety(advisory);
   const safetyVerdict = {
-    safe: textSafety.safe,
+    safe: Boolean(topAlternative) && textSafety.safe,
     flags: [],
     text_violations: textSafety.violations,
-    gate: 'PASS',
+    gate: topAlternative ? 'PASS' : 'REVIEW_REQUIRED',
   };
 
   const durationMs = Date.now() - startMs;
@@ -129,4 +133,5 @@ export function runDriverImpactStream(db, incident, { safetyLock = false, reason
     advisory,
     engine: outRes.engine,
   };
+  });
 }

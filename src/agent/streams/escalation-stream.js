@@ -4,49 +4,26 @@
  * STRICT POLICY: Never auto-dispatches technicians — human Ops assigns.
  */
 
-import { generateId } from '../../db/database.js';
+import { generateId, withTransaction } from '../../db/database.js';
 import { validateAgentTextSafety } from '../../domain/safety-gate.js';
 import { generateDeterministicOutput } from '../llm-adapter.js';
 import { invokeTool } from '../tools.js';
+import { strict,text,bool,priority as prioritySchema,strings,assertCurrentIncident,scopedStreamSafety,streamError } from './boundary.js';
 
-function selectSkillsAndPrecautions(category, safetyFlags = []) {
-  const hasCritical = safetyFlags.some((f) => f.severity === 'CRITICAL');
-  const skills = new Set(['EV swap charger diagnostics']);
-  const precautions = new Set([
-    'Follow LOTO isolation SOP before opening any service enclosure',
-  ]);
+const ESCALATION_SCHEMA=strict({handoff_id:text(60),priority:prioritySchema,status:{type:'string',const:'DRAFT'},auto_dispatched:{type:'boolean',const:false},reason:text(1000),required_skills:strings(6,60),safety_precautions:strings(8,160)});
 
-  if (category === 'THERMAL_ALERT' || safetyFlags.some((f) => f.code === 'SMOKE_OR_FIRE' || f.code === 'HIGH_TEMP_SPIKE')) {
-    skills.add('High-voltage certified technician');
-    skills.add('Thermal imaging camera');
-    skills.add('LOTO kit');
-    precautions.add('Maintain 2m exclusion perimeter until thermal scan confirms cool-down');
-    precautions.add('Do not reset tripped MCB or attempt to charge quarantined packs');
-    precautions.add('Wear Class 0 insulated gloves');
-  } else if (category === 'POWER_OUTAGE') {
-    skills.add('AC distribution & MCB/RCCB diagnostics');
-    skills.add('Phase balance & voltage analyzer');
-    precautions.add('Verify mains supply with calibrated tester before reset');
-  } else if (category === 'BATTERY_NOT_CHARGING' || category === 'CHARGER_FAULT') {
-    skills.add('Power electronics module swap');
-    skills.add('Load bank test');
-    precautions.add('Isolate bay breaker before module removal');
-  } else if (category === 'CONNECTOR_ISSUE') {
-    skills.add('Dock connector replacement & continuity check');
-    precautions.add('Inspect pins for arcing/scorch marks with power isolated');
-  } else if (category === 'NETWORK_OFFLINE') {
-    skills.add('4G/LTE telemetry gateway troubleshooting');
-    precautions.add('Check external antenna and gateway feed before swap');
-  }
-
-  if (hasCritical) {
-    skills.add('Safety clearance sign-off');
-  }
-
-  return {
-    required_skills: [...skills].slice(0, 6),
-    safety_precautions: [...precautions].slice(0, 8),
+function selectSkillsAndPrecautions(category,safetyFlags=[]) {
+  const categorySkills={
+    THERMAL_ALERT:'Thermal safety specialist',
+    POWER_OUTAGE:'Station power systems specialist',
+    BATTERY_NOT_CHARGING:'Battery diagnostics specialist',
+    CHARGER_FAULT:'Charger diagnostics specialist',
+    CONNECTOR_ISSUE:'Connector diagnostics specialist',
+    NETWORK_OFFLINE:'Network diagnostics specialist',
   };
+  const required_skills=['Simulated station fault assessment',categorySkills[category]||'Station diagnostics specialist'];
+  if(safetyFlags.some(flag=>flag.severity==='CRITICAL')) required_skills.push('Safety clearance review');
+  return {required_skills,safety_precautions:['Simulation only. No equipment action authorized.','Human Ops approval and qualified review required.']};
 }
 
 export function runEscalationStream(
@@ -54,6 +31,11 @@ export function runEscalationStream(
   incident,
   { priority = 'P2_URGENT', reason = 'Escalation criteria met.', safetyFlags = [] } = {}
 ) {
+  return withTransaction(db,()=>{
+  assertCurrentIncident(db,incident,['TRIAGING','GUIDED_CHECKS','VERIFYING','ESCALATED','IN_REPAIR','TECH_ASSIGNED','NEEDS_INFO','AWAITING_REPAIR','REPORTED']);
+  const safety=scopedStreamSafety(db,incident);
+  safetyFlags=safety.flags;
+  if(safety.safetyLock) { priority='P1_SAFETY'; reason='Simulated scoped safety hazard requires human review.'; }
   const startMs = Date.now();
   const createdAt = new Date(startMs).toISOString();
   const agentRunId = generateId('run');
@@ -83,21 +65,21 @@ export function runEscalationStream(
     agentRunId,
   });
 
-  const handoff = handoffRes.ok ? handoffRes.output : null;
-  const summary = handoff
-    ? `${priority} DRAFT technician handoff prepared (${handoff.handoff_id}). Human Ops must review and assign — auto-dispatch disabled. Reason: ${reason}`
-    : `Escalation triggered (${priority}), but handoff preparation failed: ${handoffRes.error}`;
+  if(!handoffRes.ok || handoffRes.output.status!=='DRAFT' || handoffRes.output.auto_dispatched!==false) throw streamError('HANDOFF_DENIED','Simulated DRAFT handoff could not be prepared.');
+  const handoff=handoffRes.output;
+  const summary=`${handoff.priority} DRAFT technician handoff prepared. Human Ops must review and assign; auto-dispatch disabled.`;
 
   const outRes = generateDeterministicOutput({
     input: {},
+    outputSchema: ESCALATION_SCHEMA,
     fallbackBuilder: () => ({
-      handoff_id: handoff?.handoff_id || null,
-      priority,
+      handoff_id: handoff.handoff_id,
+      priority: handoff.priority,
       status: 'DRAFT',
       auto_dispatched: false,
-      reason,
-      required_skills,
-      safety_precautions,
+      reason:handoff.reason,
+      required_skills:handoff.required_skills,
+      safety_precautions:handoff.safety_precautions,
     }),
   });
 
@@ -148,8 +130,9 @@ export function runEscalationStream(
   return {
     agent_run: agentRun,
     handoff,
-    priority,
+    priority:handoff.priority,
     auto_dispatched: false,
     engine: outRes.engine,
   };
+  });
 }
