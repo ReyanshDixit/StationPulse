@@ -7,6 +7,7 @@ import {
   formatRelativeTime,
   freshnessBadge,
   getAffectedBays,
+  isAuditValid,
   openModal,
   renderErrorBanner,
   renderLoading,
@@ -223,8 +224,10 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
     });
   });
 
+  let submitting=false;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if(submitting)return;
     errBox.innerHTML = '';
     const bayIds = [...form.querySelectorAll('input[name="bay_id"]:checked')].map((i) => i.value);
     if (!bayIds.length) {
@@ -250,11 +253,16 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
     }
 
     const submitBtn = modal.root.querySelector('#nf-submit-btn');
+    submitting=true;
     submitBtn.disabled = true;
     submitBtn.textContent = 'Submitting…';
+    modal.setBusy(true);
+    form.inert=true;
+    const presets=[...modal.root.querySelectorAll('[data-preset]')];
+    presets.forEach(btn=>btn.disabled=true);
     try {
       const result = await api.createIncident(payload);
-      modal.close();
+      modal.close(true);
       if (result.duplicate) {
         toast(`Deduplicated into existing ${result.incident.code} (duplicate count incremented).`, { type: 'warn', durationMs: 6000 });
       } else if (result.incident?.safety_locked) {
@@ -265,6 +273,10 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
       if (onCreated) onCreated(result);
     } catch (err) {
       errBox.innerHTML = renderErrorBanner(err, 'Could not submit fault report');
+      submitting=false;
+      form.inert=false;
+      presets.forEach(btn=>btn.disabled=false);
+      modal.setBusy(false);
       submitBtn.disabled = false;
       submitBtn.textContent = 'Submit Fault Report';
     }
@@ -279,10 +291,14 @@ export async function renderOpsView(container, ctx) {
   let stateFilter = '';
   let auditVerifyResult = null;
   let lastError = null;
+  let mutationPending=false, auditPending=false;
+  let page=0;
+  const pageSize=25;
 
   async function loadAndRender() {
     const ticket=guard.next();
     if(!guard.current(ticket))return;
+    container.innerHTML=renderLoading('Loading operations control plane…');
     try {
       const [dashboard, auditRes] = await Promise.all([
         api.getDashboard(),
@@ -291,7 +307,7 @@ export async function renderOpsView(container, ctx) {
       if(!guard.current(ticket))return;
       auditVerifyResult=null;
       ctx.updateAuditBadge(auditRes.chain_status || dashboard.audit_summary);
-      draw(dashboard, auditRes);
+      draw(dashboard, auditRes,ticket);
     } catch (err) {
       if(!guard.current(ticket))return;
       container.innerHTML = `
@@ -304,14 +320,17 @@ export async function renderOpsView(container, ctx) {
     }
   }
 
-  function draw(dashboard, auditRes) {
+  function draw(dashboard, auditRes,ticket) {
     const k = dashboard.kpis || {};
     const stations = dashboard.stations || [];
     const allIncidents = dashboard.incidents || [];
     const incidents = stateFilter ? allIncidents.filter((i) => i.state === stateFilter) : allIncidents;
     const auditEvents = auditRes.events || auditRes.items || auditRes || [];
     const chainStatus = auditVerifyResult || auditRes.chain_status || dashboard.audit_summary || {};
-    const chainValid = chainStatus.valid===true;
+    const chainValid = isAuditValid(chainStatus);
+    const pages=Math.max(1,Math.ceil(incidents.length/pageSize));
+    page=Math.min(page,pages-1);
+    const visibleIncidents=incidents.slice(page*pageSize,(page+1)*pageSize);
 
     const kpiHtml = `
       <div class="kpi-strip" aria-label="Simulated operations KPIs">
@@ -343,8 +362,8 @@ export async function renderOpsView(container, ctx) {
       </div>
     `;
 
-    const incidentRows = incidents.length
-      ? incidents
+    const incidentRows = visibleIncidents.length
+      ? visibleIncidents
           .map((inc) => {
             const bays = getAffectedBays(inc);
             const locked = Boolean(inc.safety_locked);
@@ -469,7 +488,7 @@ export async function renderOpsView(container, ctx) {
                 </thead>
                 <tbody>${incidentRows}</tbody>
               </table>
-            </div>
+            </div>${pages>1?`<nav class="row-between panel-body" aria-label="Incident queue pages"><button type="button" class="btn btn--sm" id="ops-page-prev"${page===0?' disabled':''}>Previous</button><span class="text-sm muted">Page ${page+1} of ${pages}</span><button type="button" class="btn btn--sm" id="ops-page-next"${page+1>=pages?' disabled':''}>Next</button></nav>`:''}
           </div>
         </section>
 
@@ -539,12 +558,16 @@ export async function renderOpsView(container, ctx) {
       </div>
     `;
 
+    container.querySelector('#ops-page-prev')?.addEventListener('click',()=>{if(!mutationPending&&guard.current(ticket)&&page>0){page--;draw(dashboard,auditRes,ticket);}});
+    container.querySelector('#ops-page-next')?.addEventListener('click',()=>{if(!mutationPending&&guard.current(ticket)&&page+1<pages){page++;draw(dashboard,auditRes,ticket);}});
     container.querySelector('#ops-refresh-btn')?.addEventListener('click', () => {
+      if(mutationPending||!guard.current(ticket))return;
       lastError = null;
       loadAndRender();
     });
 
     container.querySelector('#ops-new-fault-btn')?.addEventListener('click', () => {
+      if(mutationPending||!guard.current(ticket)||!chainValid)return;
       openNewFaultModal({
         stations,
         onCreated: (res) => {
@@ -555,8 +578,9 @@ export async function renderOpsView(container, ctx) {
     });
 
     container.querySelector('#ops-state-filter')?.addEventListener('change', (e) => {
-      stateFilter = e.target.value;
-      draw(dashboard, auditRes);
+      if(mutationPending||!guard.current(ticket))return;
+      stateFilter = e.target.value;page=0;
+      draw(dashboard, auditRes,ticket);
     });
 
     container.querySelectorAll('[data-open-incident]').forEach((el) => {
@@ -574,11 +598,12 @@ export async function renderOpsView(container, ctx) {
     });
     telemetryForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if(mutationPending||!guard.current(ticket)||!chainValid)return;
       lastError = null;
       const fd = new FormData(e.target);
       const preset = fd.get('preset');
       const submit=e.target.querySelector('button[type="submit"]');
-      if(submit.disabled)return;submit.disabled=true;
+      if(submit.disabled)return;submit.disabled=true;mutationPending=true;
       const payload = {
         station_id: fd.get('station_id'),
         bay_id: fd.get('bay_id'),
@@ -588,25 +613,26 @@ export async function renderOpsView(container, ctx) {
       try {
         await api.simulateTelemetry(payload);
         toast(`Simulated ${preset} telemetry pushed for ${payload.station_id}:${payload.bay_id}.`, { type: preset === 'STALE' ? 'warn' : 'success' });
-        await loadAndRender();
       } catch (err) {
         lastError = err;
-        await loadAndRender();
-      } finally { submit.disabled=false; }
+      } finally { mutationPending=false;submit.disabled=false;if(guard.current(ticket))await loadAndRender(); }
     });
 
-    container.querySelector('#ops-verify-audit-btn')?.addEventListener('click', async () => {
+    container.querySelector('#ops-verify-audit-btn')?.addEventListener('click', async (event) => {
+      if(auditPending||mutationPending||!guard.current(ticket))return;
+      auditPending=true;const control=event.currentTarget;control.disabled=true;
       try {
         const res = await api.verifyAudit();
+        if(!guard.current(ticket)||mutationPending)return;
         auditVerifyResult = res;
         ctx.updateAuditBadge(res);
-        toast(res.valid ? `Audit chain verified (${res.total_events} events intact).` : `Audit chain INVALID: ${res.reason}`, {
-          type: res.valid ? 'success' : 'error',
+        toast(isAuditValid(res) ? `Audit chain verified (${res.total_events} events intact).` : `Audit chain INVALID: ${res.reason}`, {
+          type: isAuditValid(res) ? 'success' : 'error',
         });
-        draw(dashboard, auditRes);
+        await loadAndRender();
       } catch (err) {
-        toast(err.message, { type: 'error' });
-      }
+        if(guard.current(ticket))toast(err.message, { type: 'error' });
+      } finally { auditPending=false;control.disabled=false; }
     });
   }
 

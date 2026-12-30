@@ -3,24 +3,33 @@ import { escapeHtml,formatRelativeTime,freshnessBadge,getAffectedBays,priorityBa
 import { deriveViewPolicy,routeGuard,setFormBusy } from './view-policy.js';
 
 const TECH_STATES=new Set(['ESCALATED','TECH_ASSIGNED','IN_REPAIR','AWAITING_REPAIR','VERIFYING','VERIFIED']);
+const PAGE_SIZE=8, DETAIL_CONCURRENCY=3;
 const metric=value=>Number.isFinite(value)?value.toFixed(1):'—';
 
 export async function renderTechView(container,ctx) {
   container.classList.remove('app-main--narrow');
   container.innerHTML=renderLoading('Loading simulated technician queue…');
   const guard=routeGuard(ctx);
-  let lastError=null,busy=false;
+  let lastError=null,busy=false,page=0;
 
   async function loadAndRender() {
     const ticket=guard.next();
     if(!guard.current(ticket))return;
+    container.innerHTML=renderLoading('Loading simulated technician queue…');
     try{
       const incidents=await api.getIncidents();
       if(!guard.current(ticket))return;
       const queue=incidents.filter(i=>i.state!=='CLOSED'&&(TECH_STATES.has(i.state)||i.safety_locked));
-      const bundles=await Promise.all(queue.map(i=>api.getIncident(i.id)));
+      const pages=Math.max(1,Math.ceil(queue.length/PAGE_SIZE));
+      page=Math.min(page,pages-1);
+      const visible=queue.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE);
+      const bundles=[];
+      for(let offset=0;offset<visible.length;offset+=DETAIL_CONCURRENCY){
+        if(!guard.current(ticket))return;
+        bundles.push(...await Promise.all(visible.slice(offset,offset+DETAIL_CONCURRENCY).map(i=>api.getIncident(i.id))));
+      }
       if(!guard.current(ticket))return;
-      draw(bundles);
+      draw(bundles,queue.length,pages,ticket);
     }catch(err){
       if(!guard.current(ticket))return;
       container.innerHTML=`${renderErrorBanner(err,'Technician queue failed to load')}<button type="button" class="btn" id="tech-retry">Retry</button>`;
@@ -28,7 +37,7 @@ export async function renderTechView(container,ctx) {
     }
   }
 
-  function draw(bundles) {
+  function draw(bundles,total,pages,ticket) {
     const cards=bundles.map(bundle=>{
       const inc=bundle.incident,policy=deriveViewPolicy(bundle,'tech'),handoff=policy.handoff;
       const priority=handoff?.priority||(inc.safety_locked?'P1_SAFETY':'P2_URGENT');
@@ -54,15 +63,18 @@ export async function renderTechView(container,ctx) {
           ${policy.canVerify?`<form class="stack-sm" data-verify-form="${escapeHtml(inc.id)}"><h3 class="subhead">Simulated verification</h3><label class="form-label">Verification mode<select class="select" name="mode"><option value="AUTO">AUTO · simulated telemetry</option><option value="FORCE_PASS">Fixture · fresh pass</option><option value="FORCE_FAIL">Fixture · technical failure</option><option value="FORCE_STALE">Fixture · stale result</option></select></label><label class="form-label">Request note (optional)<input class="input" name="note" maxlength="600" /></label><button type="submit" class="btn btn--primary btn--sm">Run verification</button></form>`:''}
         </div></article>`;
     }).join('');
-    container.innerHTML=`<div class="section-stack"><div class="page-header"><div><h1 class="page-title">Technician Queue</h1><p class="page-subtitle">Human-assigned simulated repair cases. No real dispatch or electrical operation.</p></div><div class="page-actions"><span class="badge badge--neutral">${bundles.length} cases</span><button type="button" class="btn" id="tech-refresh-btn">Refresh</button></div></div>${lastError?renderErrorBanner(lastError):''}<div class="section-stack">${cards||'<div class="panel"><div class="empty-state">No active simulated repair cases.</div></div>'}</div></div>`;
+    container.innerHTML=`<div class="section-stack"><div class="page-header"><div><h1 class="page-title">Technician Queue</h1><p class="page-subtitle">Human-assigned simulated repair cases. No real dispatch or electrical operation.</p></div><div class="page-actions"><span class="badge badge--neutral">${total} cases</span><button type="button" class="btn" id="tech-refresh-btn">Refresh</button></div></div>${lastError?renderErrorBanner(lastError):''}<div class="section-stack">${cards||'<div class="panel"><div class="empty-state">No active simulated repair cases.</div></div>'}</div>${pages>1?`<nav class="row-between" aria-label="Technician queue pages"><button type="button" class="btn btn--sm" id="tech-page-prev"${page===0?' disabled':''}>Previous</button><span class="text-sm muted">Page ${page+1} of ${pages}</span><button type="button" class="btn btn--sm" id="tech-page-next"${page+1>=pages?' disabled':''}>Next</button></nav>`:''}</div>`;
 
     const byId=new Map(bundles.map(bundle=>[bundle.incident.id,bundle]));
     const action=async(form,fn,message)=>{
-      if(busy)return;busy=true;lastError=null;setFormBusy(form,true);
+      if(busy||!guard.current(ticket))return;busy=true;lastError=null;setFormBusy(form,true);
+      container.querySelectorAll('button[type="submit"]').forEach(control=>control.disabled=true);
       try{const res=await fn();toast(typeof message==='function'?message(res):message,{type:'info'});}
       catch(err){lastError=err;}
       finally{busy=false;await loadAndRender();}
     };
+    container.querySelector('#tech-page-prev')?.addEventListener('click',()=>{if(!busy&&guard.current(ticket)&&page>0){page--;loadAndRender();}});
+    container.querySelector('#tech-page-next')?.addEventListener('click',()=>{if(!busy&&guard.current(ticket)&&page+1<pages){page++;loadAndRender();}});
     container.querySelector('#tech-refresh-btn')?.addEventListener('click',()=>{if(!busy){lastError=null;loadAndRender();}});
     container.querySelectorAll('[data-open-detail]').forEach(btn=>btn.addEventListener('click',()=>ctx.openIncident(btn.dataset.openDetail)));
     container.querySelectorAll('[data-go-ops]').forEach(btn=>btn.addEventListener('click',()=>ctx.navigateRole('ops')));

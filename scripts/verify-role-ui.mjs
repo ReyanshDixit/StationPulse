@@ -49,7 +49,7 @@ try{
     }
     if(width===1440){
       const qu=selector=>evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
-      const click=selector=>evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      const click=selector=>waitFor(async()=>await evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el||el.disabled)return false;el.click();return true;})()`));
       const state=()=>db.prepare('SELECT state FROM incidents WHERE id=?').get('inc_seed_1001').state;
       const waitElement=selector=>waitFor(()=>qu(selector));
       await click('.role-tab[data-role="ops"]');await waitElement('#ops-sim-tel-form');
@@ -59,7 +59,7 @@ try{
       for(const check of ['CHK_LED_STATUS','CHK_RESEAT_CONNECTOR_OFF']){
         const target=`[data-check-form="${check}"]`;await waitElement(target+' button[type="submit"]:not(:disabled)');
         const before=db.prepare('SELECT count(*) n FROM check_executions WHERE incident_id=? AND check_id=?').get('inc_seed_1001',check).n;
-        await evaluate(`(()=>{const f=document.querySelector(${JSON.stringify(target)});f.elements.outcome.value='PASS';f.querySelector('button[type=submit]').click();return true;})()`);
+        await waitFor(async()=>await evaluate(`(()=>{const f=document.querySelector(${JSON.stringify(target)}),button=f?.querySelector('button[type=submit]');if(!button||button.disabled)return false;f.elements.outcome.value='PASS';button.click();return true;})()`));
         await waitFor(()=>db.prepare('SELECT count(*) n FROM check_executions WHERE incident_id=? AND check_id=?').get('inc_seed_1001',check).n>before);
       }
       await waitFor(()=>state()==='VERIFYING');await waitElement('#partner-run-verify');await click('#partner-run-verify');await waitFor(()=>state()==='VERIFIED');

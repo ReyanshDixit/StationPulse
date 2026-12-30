@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { closeActiveModal, escapeHtml, openModal, renderErrorBanner, renderLoading, toast, truncHash } from './components.js';
+import { closeActiveModal, escapeHtml, openModal, renderErrorBanner, renderLoading, toast, truncHash, isAuditValid } from './components.js';
 import { renderOpsView } from './views/ops.js';
 import { renderPartnerView } from './views/partner.js';
 import { renderTechView } from './views/tech.js';
@@ -22,12 +22,8 @@ let resetPending = false;
 let auditChecking = false;
 const state = { lastRole: 'ops', selectedPartnerStationId: 'STN-NCR-01', selectedDriverStationId: 'STN-NCR-02' };
 
-function validAudit(chain) {
-  return Boolean(chain && (chain.valid === true || chain.audit_chain_valid === true) && chain.semantic_history?.valid !== false && chain.hash_valid !== false);
-}
-
 function updateAuditBadge(chainStatus) {
-  const valid = validAudit(chainStatus);
+  const valid = isAuditValid(chainStatus);
   const count = chainStatus?.total_events ?? chainStatus?.audit_events_count;
   auditBadgeBtn.classList.toggle('is-invalid', !valid);
   auditBadgeDot.className = `dot ${valid ? 'dot--emerald' : 'dot--danger'}`;
@@ -55,7 +51,7 @@ async function refreshReadiness() {
   try {
     const ready = await api.getReady();
     if (seq !== readyRequest) return;
-    const available = ready?.ready === true || ready?.status === 'ready' || ready?.status === 'ok';
+    const available = ready?.status === 'ready' && ready?.mode === 'simulation' && isAuditValid(ready.audit_chain);
     readinessDot.className = `dot ${available ? 'dot--emerald' : 'dot--amber'}`;
     readinessText.textContent = available ? 'Simulation · Ready' : 'Simulation · Check status';
   } catch (err) {
@@ -155,7 +151,7 @@ auditBadgeBtn.addEventListener('click', async () => {
     toast('Audit verification is unavailable. Check the local server.', { type: 'error' });
     return;
   }
-  const valid = validAudit(res);
+  const valid = isAuditValid(res);
   const semantic = res.semantic_history;
   openModal({
     title: 'Audit verification', maxWidth: '480px',
@@ -203,7 +199,7 @@ resetDemoBtn.addEventListener('click', () => {
       state.selectedPartnerStationId = 'STN-NCR-01'; state.selectedDriverStationId = 'STN-NCR-02';
       updateAuditBadge(result.audit_chain);
     } catch (err) {
-      const message = err.status === 409 ? `${err.message} Existing history was not reset. Use a new isolated generation when available.` : err.message;
+      const message = `${err.message} Inspect the current simulation before retrying if the outcome is uncertain.`;
       toast(message, { type: 'error', durationMs: 8000 });
       modal.setBusy(false);
       btn.disabled = false;

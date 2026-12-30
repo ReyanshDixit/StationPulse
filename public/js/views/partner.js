@@ -17,6 +17,7 @@ export async function renderPartnerView(container,ctx) {
   async function loadAndRender() {
     const ticket=guard.next();
     if(!guard.current(ticket))return;
+    container.innerHTML=renderLoading('Loading simulated partner station…');
     try {
       const stations=(await api.getStations()).filter(s=>simulated(s.is_simulated));
       if(!guard.current(ticket))return;
@@ -30,7 +31,7 @@ export async function renderPartnerView(container,ctx) {
       selectedIncidentId=primary?.id || null;
       const bundle=primary?await api.getIncident(primary.id):null;
       if(!guard.current(ticket))return;
-      draw(stations,station,incidents,bundle);
+      draw(stations,station,incidents,bundle,ticket);
     }catch(err){
       if(!guard.current(ticket))return;
       container.innerHTML=`${renderErrorBanner(err,'Partner workspace failed to load')}<button type="button" class="btn" id="partner-retry">Retry</button>`;
@@ -38,13 +39,13 @@ export async function renderPartnerView(container,ctx) {
     }
   }
 
-  function draw(stations,station,incidents,bundle) {
+  function draw(stations,station,incidents,bundle,ticket) {
     const inc=bundle?.incident;
     const policy=deriveViewPolicy(bundle,'partner');
     const telemetry=station.latest_telemetry;
     const checks=policy.checkList;
     const latestCheck=new Map((bundle?.check_executions||[]).map(row=>[row.check_id,row]));
-    const reportModal=()=>openNewFaultModal({stations,defaultStationId:station.id,reporterRole:'partner',onCreated:r=>{selectedStationId=r.incident.station_id;selectedIncidentId=r.incident.id;loadAndRender();}});
+    const reportModal=()=>guard.current(ticket)&&openNewFaultModal({stations,defaultStationId:station.id,reporterRole:'partner',onCreated:r=>{selectedStationId=r.incident.station_id;selectedIncidentId=r.incident.id;loadAndRender();}});
     const options=stations.map(s=>`<option value="${escapeHtml(s.id)}"${s.id===station.id?' selected':''}>${escapeHtml(s.name)}</option>`).join('');
     const incidentOptions=incidents.map(i=>`<option value="${escapeHtml(i.id)}"${i.id===selectedIncidentId?' selected':''}>${escapeHtml(i.code)} · ${escapeHtml(i.state)} · ${escapeHtml(i.title)}</option>`).join('');
 
@@ -86,8 +87,9 @@ export async function renderPartnerView(container,ctx) {
     </div>`;
 
     const action=async(fn,form,message)=>{
-      if(busy)return;
+      if(busy||!guard.current(ticket))return;
       busy=true;lastError=null;setFormBusy(form,true);
+      container.querySelectorAll('button[type="submit"], #partner-run-verify, #partner-report-btn').forEach(control=>control.disabled=true);
       try{const result=await fn();if(message)toast(typeof message==='function'?message(result):message,{type:'success'});}
       catch(err){lastError=err;}
       finally{busy=false;await loadAndRender();}

@@ -13,6 +13,7 @@ export async function renderDriverView(container,ctx) {
   async function loadAndRender() {
     const ticket=guard.next();
     if(!guard.current(ticket))return;
+    container.innerHTML=renderLoading('Loading simulated nearby stations…');
     try {
       const stations=await api.getStations();
       if(!guard.current(ticket))return;

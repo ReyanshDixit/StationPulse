@@ -8,6 +8,8 @@ export const HTTP_LIMITS = Object.freeze({
   readPerMinute: 120,
   writePerMinute: 30,
   activeApiRequests: 16,
+  activeApiReads: 12,
+  activeApiWrites: 12,
   headersTimeoutMs: 5000,
   requestTimeoutMs: 15000,
   socketTimeoutMs: 25000,
@@ -108,20 +110,65 @@ export function applySecurityHeaders(res, requestId) {
   res.setHeader('Cache-Control', 'no-store');
 }
 
+function apiKind(method) {
+  return ['GET', 'HEAD', 'OPTIONS'].includes(method) ? 'read' : 'write';
+}
+
 export function createRateLimiter({ now = () => performance.now() } = {}) {
   const queues = { read: [], write: [] };
-  return (method) => {
-    const kind = ['GET', 'HEAD', 'OPTIONS'].includes(method) ? 'read' : 'write';
+  let admitted = 0;
+  let rejected = 0;
+  const prune = (queue, current) => {
+    while (queue.length && current - queue[0] >= 60000) queue.shift();
+  };
+  const limitRequest = method => {
+    const kind = apiKind(method);
     const current = now();
     const queue = queues[kind];
     const limit = kind === 'read' ? HTTP_LIMITS.readPerMinute : HTTP_LIMITS.writePerMinute;
-    while (queue.length && current - queue[0] >= 60000) queue.shift();
+    prune(queue, current);
     if (queue.length >= limit) {
+      rejected++;
       return { allowed: false, retryAfter: Math.max(1, Math.ceil((60000 - (current - queue[0])) / 1000)) };
     }
     queue.push(current);
+    admitted++;
     return { allowed: true };
   };
+  limitRequest.snapshot = () => {
+    const current = now();
+    prune(queues.read, current); prune(queues.write, current);
+    return Object.freeze({ read_window: queues.read.length, write_window: queues.write.length, admitted, rejected });
+  };
+  return Object.freeze(limitRequest);
+}
+
+export function createApiAdmission() {
+  const active = { read: 0, write: 0 };
+  let peak = 0;
+  let admitted = 0;
+  let rejected = 0;
+  const acquire = (method) => {
+    const kind = apiKind(method);
+    const limit = kind === 'write' ? HTTP_LIMITS.activeApiWrites : HTTP_LIMITS.activeApiReads;
+    if (active[kind] >= limit || active.read + active.write >= HTTP_LIMITS.activeApiRequests) {
+      rejected++;
+      return null;
+    }
+    active[kind]++;
+    admitted++;
+    peak = Math.max(peak, active.read + active.write);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      active[kind]--;
+    };
+  };
+  return Object.freeze({
+    acquire,
+    snapshot: () => Object.freeze({ active_reads: active.read, active_writes: active.write, active_total: active.read + active.write, peak_active: peak, admitted, rejected }),
+  });
 }
 
 export function createLocalHttpServer(listener) {

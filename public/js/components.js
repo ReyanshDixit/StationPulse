@@ -186,10 +186,10 @@ export function severityBadge(severity) {
 }
 
 export function stationStatusBadge(status) {
-  const s = String(status || 'ONLINE').toUpperCase();
-  let tone = 'emerald';
+  const s = String(status || 'UNKNOWN').toUpperCase();
+  let tone = s === 'ONLINE' ? 'emerald' : 'neutral';
   if (s === 'OFFLINE') tone = 'danger';
-  else if (s === 'DEGRADED') tone = 'amber';
+  else if (s === 'DEGRADED' || s === 'PARTIAL') tone = 'amber';
   return `<span class="badge badge--${tone} badge--mono">${escapeHtml(s)}</span>`;
 }
 
@@ -199,7 +199,7 @@ export function freshnessBadge(isFresh, ageMinutes, labelOverride = null) {
     const n = Number(ageMinutes);
     ageText = ` · ${n < 10 ? n.toFixed(1) : Math.round(n)}m old`;
   }
-  if (isFresh) {
+  if (isFresh === true) {
     return `<span class="badge badge--emerald badge--mono">${escapeHtml(labelOverride || 'FRESH')}${escapeHtml(ageText)}</span>`;
   }
   return `<span class="badge badge--amber badge--mono">${escapeHtml(labelOverride || 'STALE')}${escapeHtml(ageText)}</span>`;
@@ -223,12 +223,15 @@ export function toast(message, { type = 'success', durationMs = 4500 } = {}) {
     <span>${escapeHtml(message)}</span>
     <button type="button" class="toast__close" aria-label="Dismiss">&times;</button>
   `;
+  let timer;
   const remove = () => {
+    clearTimeout(timer);
     if (el.parentNode) el.parentNode.removeChild(el);
   };
+  while (root.childElementCount >= 4) { const oldest = root.firstElementChild; const close = oldest.querySelector('.toast__close'); if (close) close.click(); else oldest.remove(); }
   el.querySelector('.toast__close')?.addEventListener('click', remove);
   root.appendChild(el);
-  if (durationMs > 0) setTimeout(remove, durationMs);
+  if (durationMs > 0) timer = setTimeout(remove, durationMs);
 }
 
 let activeModal = null;
@@ -321,7 +324,7 @@ export function renderStationBayTiles(bays = []) {
   return bays
     .map((b) => {
       const code = escapeHtml(b.bay_code || b.id?.split(':').pop() || '?');
-      const status = String(b.status || 'AVAILABLE').toUpperCase();
+      const status = String(b.status || 'UNKNOWN').toUpperCase();
       const shortState =
         status === 'LOCKED_SAFETY'
           ? 'LOCKED'
@@ -338,4 +341,8 @@ export function renderStationBayTiles(bays = []) {
       `;
     })
     .join('');
+}
+
+export function isAuditValid(chain) {
+  return Boolean(chain?.valid === true && chain?.hash_valid === true && chain?.semantic_history?.valid === true);
 }

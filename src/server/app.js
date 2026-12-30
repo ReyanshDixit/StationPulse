@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { CONFIG } from '../config.js';
 import { handleApiRequest, sendJson, createApiMutationStore } from './routes.js';
 import {
-  applySecurityHeaders, createRateLimiter, HTTP_LIMITS, parseRequestTarget,
+  applySecurityHeaders, createRateLimiter, createApiAdmission, HTTP_LIMITS, parseRequestTarget,
   perimeterError, validateLocalRequest,
 } from './perimeter.js';
 import { createGenerationManager } from './generation.js';
@@ -130,7 +130,7 @@ export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerat
   const generation = createGenerationManager({ db, dbPath, onGenerationChange });
   const limit = createRateLimiter();
   const idempotencyStore = createApiMutationStore();
-  let active = 0;
+  const admission = createApiAdmission();
   const listener = (req, res) => {
     const requestId = randomUUID();
     const start = performance.now();
@@ -186,18 +186,18 @@ export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerat
       }
       if (method === 'OPTIONS') return handleOptions(req, res, origin);
       if (isApi) {
-        if (active >= HTTP_LIMITS.activeApiRequests) {
+        const release = admission.acquire(method);
+        if (!release) {
           res.setHeader('Retry-After', '1');
           rejectRequest(res, perimeterError(503, 'API_BUSY', 'Too many active local API requests.'));
           return;
         }
         const captured = generation.current();
-        active++;
         Promise.resolve().then(() => handleApiRequest(req, res, {
           db: captured, url, requestId, idempotencyStore,
-          rotateGeneration: () => generation.rotate(captured, active),
+          rotateGeneration: () => generation.rotate(captured, admission.snapshot().active_total),
         })).catch((err) => responseError(res, err)).finally(() => {
-          active--;
+          release();
           try { generation.release(captured); } catch {}
         });
         return;
@@ -212,6 +212,7 @@ export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerat
       rejectRequest(res, err);
     }
   };
-  listener.closeOwnedDatabase = () => active === 0 && generation.closeOwned();
+  listener.closeOwnedDatabase = () => admission.snapshot().active_total === 0 && generation.closeOwned();
+  listener.capacitySnapshot = () => Object.freeze({ rate: limit.snapshot(), admission: admission.snapshot(), mutations: idempotencyStore.snapshot() });
   return listener;
 }

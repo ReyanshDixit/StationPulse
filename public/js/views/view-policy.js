@@ -46,7 +46,7 @@ export function deriveViewPolicy(bundle,role,now=Date.now()) {
   const scopedFresh=scopedTelemetryFresh(bundle,now);
   const observed=Date.parse(verified?.observed_at);
   const expires=Date.parse(verified?.expires_at);
-  const proofFresh=Number.isFinite(observed)&&Number.isFinite(expires)&&now-observed>=-60000&&now-observed<=900000&&expires>=now;
+  const proofFresh=Number.isFinite(observed)&&Number.isFinite(expires)&&new Date(observed).toISOString()===verified.observed_at&&new Date(expires).toISOString()===verified.expires_at&&now-observed>=-60000&&now-observed<=900000&&expires>=now;
   const humanRole=isOps||isPartner||isTech&&assigned;
   const canReview=mutationsAllowed&&humanRole&&inc.state==='VERIFIED'&&Boolean(exactId);
   const reviewed=bundle?.closure_gate?.latest_confirmation;
@@ -69,12 +69,12 @@ export function deriveViewPolicy(bundle,role,now=Date.now()) {
 export function splitAlternatives(result, originId) {
   const available=Array.isArray(result?.fresh_alternatives) ? result.fresh_alternatives : Array.isArray(result?.alternatives)?result.alternatives:[];
   const excluded=Array.isArray(result?.stale_stations)?result.stale_stations:[];
-  const fresh=[], other=[], seen=new Set();
+  const fresh=[], other=[], seen=new Set(),availableSet=new Set(available);
   for(const item of [...available,...excluded]){
     const id=item?.station_id;
     if(typeof id!=='string'||!id||id===originId||seen.has(id))continue;
     seen.add(id);
-    const eligible=available.includes(item)&&item.recommended===true&&item.telemetry_fresh===true&&simulated(item.is_simulated)&&['ONLINE','DEGRADED','PARTIAL'].includes(item.status)&&Number.isFinite(item.available_bays_count)&&item.available_bays_count>0&&Number.isFinite(item.ready_batteries_count)&&item.ready_batteries_count>0;
+    const eligible=availableSet.has(item)&&item.recommended===true&&item.telemetry_fresh===true&&simulated(item.is_simulated)&&['ONLINE','DEGRADED','PARTIAL'].includes(item.status)&&Number.isFinite(item.available_bays_count)&&item.available_bays_count>0&&Number.isFinite(item.ready_batteries_count)&&item.ready_batteries_count>0;
     (eligible?fresh:other).push(item);
   }
   return {fresh,other};

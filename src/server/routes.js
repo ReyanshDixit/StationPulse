@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { TextDecoder } from 'node:util';
+import { performance } from 'node:perf_hooks';
 import { CONFIG } from '../config.js';
 import { verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
 import { containsCredentialText } from '../agent/tools.js';
@@ -30,9 +31,11 @@ import {
 } from '../services/station-service.js';
 
 export const MAX_BODY_BYTES = 1024 * 1024;
+export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MUTATION_MAX_ENTRIES = 256;
 const MUTATION_TTL_MS = 5 * 60 * 1000;
 const MUTATION_MAX_INFLIGHT = 16;
+const MUTATION_MAX_JOINERS = 16;
 const MUTATION_MAX_ENTRY_BYTES = 512 * 1024;
 const MUTATION_TOTAL_BYTES = 8 * 1024 * 1024;
 const KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -91,7 +94,9 @@ const staticErrors = Object.freeze({
   IDEMPOTENCY_KEY_INVALID: 'Idempotency-Key must contain 1 to 128 permitted ASCII characters.',
   IDEMPOTENCY_CONFLICT: 'This Idempotency-Key was already used for a different request.',
   IDEMPOTENCY_CAPACITY: 'Idempotency capacity is temporarily exhausted; retry after the indicated interval.',
-  IDEMPOTENCY_RESULT_UNAVAILABLE: 'The operation completed but its result exceeded the replay bound; inspect the current simulation state before retrying.',
+  IDEMPOTENCY_RESULT_UNAVAILABLE: 'The operation completed but its result could not be retained within the replay bound; inspect the current simulation state before retrying.',
+  MUTATION_RESULT_UNAVAILABLE: 'The operation completed but its result is unavailable; inspect the current simulation state before retrying.',
+  RESPONSE_TOO_LARGE: 'The requested representation exceeds the local response budget; request a smaller scope.',
   MUTATION_BUSY: 'Too many simulation mutations are active; retry later.',
   BAD_URL: 'Invalid request URL.',
   BAD_HOST: 'Invalid request host.',
@@ -155,8 +160,63 @@ function sendSerialized(res,statusCode,body) {
   res.end(body);
 }
 
+export function encodeBoundedJson(value, maxBytes = MAX_RESPONSE_BYTES) {
+  let bytes = 0;
+  let tail = '';
+  const parts = [];
+  const ancestors = new Set();
+  const exceeds = () => createHttpError(503,'RESPONSE_TOO_LARGE');
+  const append = (text) => {
+    bytes += Buffer.byteLength(text,'utf8');
+    if (bytes > maxBytes) throw exceeds();
+    tail += text;
+    if (tail.length >= 16384) { parts.push(tail); tail = ''; }
+  };
+  const omitted = v => v === undefined || typeof v === 'function' || typeof v === 'symbol';
+  function visit(v, depth) {
+    if (depth > 64) throw createHttpError(500,'INTERNAL_ERROR');
+    if (v === null || typeof v === 'boolean' || typeof v === 'number') { append(JSON.stringify(v)); return; }
+    if (typeof v === 'string') {
+      if (v.length + 2 > maxBytes - bytes) throw exceeds();
+      append(JSON.stringify(v)); return;
+    }
+    if (omitted(v)) { append('null'); return; }
+    if (typeof v !== 'object' || ancestors.has(v)) throw createHttpError(500,'INTERNAL_ERROR');
+    if (v instanceof Date) { visit(v.toJSON(), depth + 1); return; }
+    ancestors.add(v);
+    if (Array.isArray(v)) {
+      append('[');
+      for (let i=0; i<v.length; i++) {
+        if (i) append(',');
+        visit(v[i],depth+1);
+      }
+      append(']');
+    } else {
+      append('{'); let first = true;
+      for (const key of Object.keys(v)) {
+        const child = v[key];
+        if (omitted(child)) continue;
+        if (!first) append(',');
+        first = false;
+        visit(key,depth+1); append(':'); visit(child,depth+1);
+      }
+      append('}');
+    }
+    ancestors.delete(v);
+  }
+  visit(value,0);
+  parts.push(tail);
+  return parts.join('');
+}
+
 export function sendJson(res,statusCode,payload) {
-  return sendSerialized(res,statusCode,JSON.stringify(payload));
+  let body;
+  try { body = encodeBoundedJson(payload); }
+  catch(err) {
+    const safe = publicError(err);
+    return sendSerialized(res,safe.statusCode,JSON.stringify(safe.payload));
+  }
+  return sendSerialized(res,statusCode,body);
 }
 
 export function sendOk(res,data,statusCode=200) {
@@ -215,18 +275,21 @@ export async function readJsonBody(req) {
   return new Promise((resolve,reject)=>{
     let total=0;
     let settled=false;
-    const chunks=[];
+    const capacity=length===undefined?MAX_BODY_BYTES:Number(length);
+    let buffer=null;
     const fail=(err)=>{
       if (settled) return;
       settled=true;
-      chunks.length=0;
+      buffer=null;
       reject(err);
     };
     req.on('data',chunk=>{
       if (settled) return;
+      if (total+chunk.length>MAX_BODY_BYTES) { fail(createHttpError(413,'PAYLOAD_TOO_LARGE')); return; }
+      if (total+chunk.length>capacity) { fail(createHttpError(400,'BODY_INCOMPLETE')); return; }
+      if (!buffer) buffer=Buffer.allocUnsafe(capacity);
+      chunk.copy(buffer,total);
       total+=chunk.length;
-      if (total>MAX_BODY_BYTES) { fail(createHttpError(413,'PAYLOAD_TOO_LARGE')); return; }
-      chunks.push(chunk);
     });
     req.on('aborted',()=>fail(createHttpError(400,'BODY_INCOMPLETE')));
     req.on('error',()=>fail(createHttpError(400,'BODY_INCOMPLETE')));
@@ -235,12 +298,12 @@ export async function readJsonBody(req) {
       if (length!==undefined && BigInt(length)!==BigInt(total)) { fail(createHttpError(400,'BODY_INCOMPLETE')); return; }
       let value;
       try {
-        const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks,total));
+        const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer?buffer.subarray(0,total):Buffer.alloc(0));
         value=JSON.parse(raw);
       } catch { fail(createHttpError(400,'INVALID_JSON')); return; }
       if (!boundedJsonObject(value)) { fail(createHttpError(400,'INVALID_BODY')); return; }
       settled=true;
-      chunks.length=0;
+      buffer=null;
       resolve(value);
     });
   });
@@ -280,55 +343,78 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
-function encodeReply(reply) {
-  return {statusCode:reply.statusCode,body:JSON.stringify(reply.payload)};
+function encodeReply(reply, maxBytes) {
+  return Object.freeze({statusCode:reply.statusCode,body:encodeBoundedJson(reply.payload,maxBytes)});
 }
 
-export function createApiMutationStore({now=Date.now}={}) {
+export function createApiMutationStore({now=()=>performance.now()}={}) {
   const entries=new Map();
   let active=0;
+  let joining=0;
   let bytes=0;
+  let peakActive=0;
+  let peakJoining=0;
+  let peakBytes=0;
+  let peakEntries=0;
+  let executed=0;
+  let replayed=0;
+  let rejected=0;
   function prune() {
     const cutoff=now()-MUTATION_TTL_MS;
     for (const [key,entry] of entries)
       if (entry.finishedAt!==null && entry.finishedAt<=cutoff) { bytes-=entry.bytes; entries.delete(key); }
   }
+  function deny(code,status) { rejected++; throw createHttpError(status,code); }
   async function execute(key, fingerprint, operation) {
     prune();
     const digest=key===null?null:createHash('sha256').update(key).digest('hex');
     if (digest!==null && entries.has(digest)) {
       const entry=entries.get(digest);
-      if (entry.fingerprint!==fingerprint) throw createHttpError(409,'IDEMPOTENCY_CONFLICT');
-      return {reply:await entry.promise,replayed:true};
+      if (entry.fingerprint!==fingerprint) deny('IDEMPOTENCY_CONFLICT',409);
+      if (entry.reply) { replayed++; return {reply:entry.reply,replayed:true}; }
+      if (joining>=MUTATION_MAX_JOINERS) deny('MUTATION_BUSY',429);
+      joining++;
+      peakJoining=Math.max(peakJoining,joining);
+      try { const reply=await entry.promise; replayed++; return {reply,replayed:true}; }
+      finally { joining--; }
     }
-    if (active>=MUTATION_MAX_INFLIGHT) throw createHttpError(429,'MUTATION_BUSY');
-    if (digest!==null && (entries.size>=MUTATION_MAX_ENTRIES || bytes+MUTATION_MAX_ENTRY_BYTES>MUTATION_TOTAL_BYTES)) throw createHttpError(429,'IDEMPOTENCY_CAPACITY');
+    if (active>=MUTATION_MAX_INFLIGHT) deny('MUTATION_BUSY',429);
+    if (digest!==null && (entries.size>=MUTATION_MAX_ENTRIES || bytes+MUTATION_MAX_ENTRY_BYTES>MUTATION_TOTAL_BYTES)) deny('IDEMPOTENCY_CAPACITY',429);
     active++;
+    executed++;
+    peakActive=Math.max(peakActive,active);
+    const maxBytes=digest===null?MAX_RESPONSE_BYTES:MUTATION_MAX_ENTRY_BYTES;
     const run=async()=>{
-      try { return encodeReply(await operation()); }
-      catch(err) { return encodeReply(publicError(err)); }
+      let reply;
+      try { reply=await operation(); }
+      catch(err) { return encodeReply(publicError(err),maxBytes); }
+      try { return encodeReply(reply,maxBytes); }
+      catch { return encodeReply(publicError(createHttpError(503,digest===null?'MUTATION_RESULT_UNAVAILABLE':'IDEMPOTENCY_RESULT_UNAVAILABLE')),maxBytes); }
     };
     if (digest===null) {
       try { return {reply:await run(),replayed:false}; }
       finally { active--; }
     }
-    const entry={fingerprint,finishedAt:null,bytes:MUTATION_MAX_ENTRY_BYTES,promise:null};
+    const entry={fingerprint,finishedAt:null,bytes:MUTATION_MAX_ENTRY_BYTES,promise:null,reply:null};
     bytes+=entry.bytes;
     entries.set(digest,entry);
+    peakBytes=Math.max(peakBytes,bytes);
+    peakEntries=Math.max(peakEntries,entries.size);
     entry.promise=Promise.resolve().then(run).then(reply=>{
-      let size=Buffer.byteLength(reply.body,'utf8');
-      if (size>MUTATION_MAX_ENTRY_BYTES) {
-        reply=encodeReply(publicError(createHttpError(503,'IDEMPOTENCY_RESULT_UNAVAILABLE')));
-        size=Buffer.byteLength(reply.body,'utf8');
-      }
+      const size=Buffer.byteLength(reply.body,'utf8');
       bytes+=size-entry.bytes;
       entry.bytes=size;
+      entry.reply=reply;
       entry.finishedAt=now();
       return reply;
     }).finally(()=>{ active--; });
     return {reply:await entry.promise,replayed:false};
   }
-  return Object.freeze({execute});
+  function snapshot() {
+    prune();
+    return Object.freeze({active,joining,entries:entries.size,reserved_bytes:bytes,peak_active:peakActive,peak_joining:peakJoining,peak_reserved_bytes:peakBytes,peak_entries:peakEntries,executed,replayed,rejected});
+  }
+  return Object.freeze({execute,snapshot});
 }
 const fallbackStores=new WeakMap();
 const generationIds=new WeakMap();

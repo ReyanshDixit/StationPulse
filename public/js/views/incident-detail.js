@@ -21,11 +21,12 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
   async function loadAndRender() {
     const ticket=guard.next();
     if(!guard.current(ticket))return;
+    container.innerHTML=renderLoading('Loading incident…');
     try{
       const bundle=await api.getIncident(incidentId);
       if(!guard.current(ticket))return;
       ctx.refreshAuditBadge?.();
-      draw(bundle);
+      draw(bundle,ticket);
     }catch(err){
       if(!guard.current(ticket))return;
       container.innerHTML=`<div class="section-stack"><button type="button" class="btn" id="det-back-err">Back to ${roleNames[role]}</button>${renderErrorBanner(err,'Incident could not be loaded')}<button type="button" class="btn" id="det-retry-btn">Retry</button></div>`;
@@ -34,7 +35,7 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
     }
   }
 
-  function draw(bundle) {
+  function draw(bundle,ticket) {
     const inc=bundle.incident;
     const policy=deriveViewPolicy(bundle,role);
     const closure=bundle.closure_gate||{};
@@ -53,6 +54,8 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
     const associated=(bundle.evidence||[]).map(row=>({timestamp:row.created_at,kind:row.type,actor:`${row.actor_name} (${row.actor_role})`,body:row.summary}));
     const recorded=(bundle.check_executions||[]).map(row=>({timestamp:row.observed_at,kind:`CHECK ${row.outcome}`,actor:row.actor_role,body:`${row.check_id}: ${row.outcome}`}));
     const timeline=[...associated,...recorded].sort((a,b)=>Date.parse(b.timestamp)-Date.parse(a.timestamp));
+    const boundedHistory=Object.entries(bundle.history_window||{}).filter(([,window])=>window?.truncated===true);
+    const historyNotice=boundedHistory.length?`<div class="banner banner--amber" role="status"><div class="banner__content">Showing bounded recent history for ${boundedHistory.map(([name,window])=>`${escapeHtml(name.replaceAll('_',' '))} (${escapeHtml(window.shown??'bounded')} shown)`).join(', ')}. Older records remain stored; this view is not complete.</div></div>`:'';
 
     const verificationBlock=latest?`<div class="metric-box stack-sm"><strong>Latest recorded check · ${escapeHtml(latest.id)}</strong><div class="row-gap">${gateBadge(verification.allowed===true)}<span>${escapeHtml(latest.result)}</span>${freshnessBadge(verification.is_fresh===true,null)}</div>
       <div class="text-sm">Bays: ${escapeHtml((latest.bay_ids||[]).join(', '))} · ${measurement(latest.voltage_v,'V')} / ${measurement(latest.current_a,'A')} / ${measurement(latest.temp_c,'°C')}</div><div class="text-xs muted">Observed ${escapeHtml(formatDateTime(latest.observed_at))} · Expires ${escapeHtml(formatDateTime(latest.expires_at))}</div></div>`:'<p class="text-sm muted">No verification record yet.</p>';
@@ -86,6 +89,7 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
       ${policy.active&&!policy.mutationsAllowed?'<div class="banner banner--danger" role="status"><div class="banner__content">Audit integrity not established. This incident is read-only until the server audit passes.</div></div>':''}
       ${inc.safety_locked?'<div class="banner banner--danger" role="status"><div class="banner__content"><strong>Safety lock active.</strong> Guided actions and bay restoration remain blocked until the deterministic release conditions pass. No equipment action is authorized.</div></div>':''}
       ${role==='partner'&&inc.state==='GUIDED_CHECKS'&&!policy.canCheck?'<div class="banner banner--amber" role="status"><div class="banner__content">Current server safety or freshness evidence blocks guided checks. Request simulated human review.</div></div>':''}
+      ${historyNotice}
       ${flags.length?`<div class="banner banner--amber"><div class="banner__content"><strong>Recorded simulated safety flags</strong><ul class="banner__list">${flags.map(f=>`<li>${escapeHtml(f.code)}</li>`).join('')}</ul></div></div>`:''}
       <div class="fsm-strip" aria-label="Incident state machine"><span class="fsm-node is-current" aria-current="step">${escapeHtml(STATE_LABELS[inc.state]||inc.state)}</span>${allowed.map(next=>`<span class="fsm-arrow" aria-hidden="true">→</span><span class="fsm-node is-allowed">${escapeHtml(STATE_LABELS[next]||next)}</span>`).join('')}${!allowed.length?'<span class="text-xs muted">Terminal state</span>':''}</div>
       <div class="grid-detail"><div class="section-stack">
@@ -105,7 +109,8 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
     const actorName=role==='tech'?handoff?.assigned_tech_name:role==='partner'?'Simulated partner':'Simulated Ops';
     const actor={actor_role:policy.role,actor_name:actorName};
     const act=async(form,fn,message)=>{
-      if(busy)return;busy=true;error=null;setFormBusy(form,true);
+      if(busy||!guard.current(ticket))return;busy=true;error=null;setFormBusy(form,true);
+      container.querySelectorAll('button[type="submit"], #det-attempt-close-btn, #det-start-repair-btn, [value="REJECT"]').forEach(control=>control.disabled=true);
       try{const result=await fn();toast(typeof message==='function'?message(result):message,{type:'info'});}
       catch(err){error=err;toast('Action not accepted. Current evidence will be refreshed.',{type:'error'});}
       finally{busy=false;await loadAndRender();}
