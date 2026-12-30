@@ -100,6 +100,7 @@ export function formatRelativeTime(iso) {
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return escapeHtml(iso);
   const diffSec = Math.round((Date.now() - ts) / 1000);
+  if (diffSec < -60) return 'future timestamp';
   if (diffSec < 10) return 'just now';
   if (diffSec < 60) return `${diffSec}s ago`;
   const diffMin = Math.round(diffSec / 60);
@@ -216,7 +217,8 @@ export function toast(message, { type = 'success', durationMs = 4500 } = {}) {
   const root = document.getElementById('toast-root');
   if (!root) return;
   const el = document.createElement('div');
-  el.className = `toast toast--${type}`;
+  el.className = `toast toast--${['success','error','warn','info'].includes(type) ? type : 'info'}`;
+  if (type === 'error') el.setAttribute('role', 'alert');
   el.innerHTML = `
     <span>${escapeHtml(message)}</span>
     <button type="button" class="toast__close" aria-label="Dismiss">&times;</button>
@@ -229,44 +231,86 @@ export function toast(message, { type = 'success', durationMs = 4500 } = {}) {
   if (durationMs > 0) setTimeout(remove, durationMs);
 }
 
+let activeModal = null;
+
+export function closeActiveModal() {
+  activeModal?.close();
+}
+
 export function openModal({ title, bodyHtml, footerHtml = '', onClose = null, maxWidth = null }) {
   const root = document.getElementById('modal-root');
-  if (!root) return { close: () => {} };
-
+  if (!root) return { close: () => {}, setBusy: () => {} };
+  closeActiveModal();
+  if (activeModal) return activeModal;
+  const previous = document.activeElement;
+  const backgrounds = [...document.querySelectorAll('.topbar, #app-view, #skip-to-main')];
+  const inertBefore = backgrounds.map(el => el.inert);
+  backgrounds.forEach(el => { el.inert = true; });
+  document.body.classList.add('modal-open');
+  const headingId = 'stationpulse-modal-title';
   root.innerHTML = `
-    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
-      <div class="modal-dialog"${maxWidth ? ` style="max-width:${escapeHtml(maxWidth)}"` : ''}>
+    <div class="modal-backdrop">
+      <section class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="${headingId}" tabindex="-1"${maxWidth && /^\d{2,4}px$/.test(maxWidth) ? ` style="max-width:${maxWidth}"` : ''}>
         <div class="modal-header">
-          <h2 class="modal-title">${escapeHtml(title)}</h2>
-          <button type="button" class="btn btn--ghost btn--sm" data-modal-close aria-label="Close">Close</button>
+          <h2 class="modal-title" id="${headingId}">${escapeHtml(title)}</h2>
+          <button type="button" class="btn btn--ghost btn--sm" data-modal-close aria-label="Close dialog">Close</button>
         </div>
         <div class="modal-body">${bodyHtml}</div>
         ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ''}
-      </div>
+      </section>
     </div>
   `;
-
   const backdrop = root.querySelector('.modal-backdrop');
-  const close = () => {
-    root.innerHTML = '';
-    document.removeEventListener('keydown', onKey);
+  const dialog = root.querySelector('.modal-dialog');
+  let busy = false;
+  let closed = false;
+  function focusable() {
+    return [...dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
+      .filter(el => !el.hidden && el.getClientRects().length > 0);
+  }
+  function close(force = false) {
+    if (closed || (busy && force !== true)) return;
+    closed = true;
+    root.replaceChildren();
+    document.removeEventListener('keydown', onKey, true);
+    backgrounds.forEach((el, i) => { el.inert = inertBefore[i]; });
+    document.body.classList.remove('modal-open');
+    activeModal = null;
+    if (previous?.isConnected && typeof previous.focus === 'function') previous.focus({ preventScroll: true });
     if (onClose) onClose();
-  };
-  const onKey = (e) => {
-    if (e.key === 'Escape') close();
-  };
-  document.addEventListener('keydown', onKey);
-  backdrop?.addEventListener('click', (e) => {
-    if (e.target === backdrop) close();
-  });
-  root.querySelectorAll('[data-modal-close]').forEach((btn) => btn.addEventListener('click', close));
-
-  return { root, close };
+  }
+  function onKey(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const els = focusable();
+    if (!els.length) { e.preventDefault(); dialog.focus(); return; }
+    const current = document.activeElement;
+    if (e.shiftKey && (current === els[0] || current === dialog || !dialog.contains(current))) {
+      e.preventDefault(); els.at(-1).focus();
+    } else if (!e.shiftKey && (current === els.at(-1) || current === dialog || !dialog.contains(current))) {
+      e.preventDefault(); els[0].focus();
+    }
+  }
+  function setBusy(val) {
+    busy = Boolean(val);
+    dialog.setAttribute('aria-busy', String(busy));
+    root.querySelectorAll('[data-modal-close]').forEach(btn => { btn.disabled = busy; });
+  }
+  document.addEventListener('keydown', onKey, true);
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+  root.querySelectorAll('[data-modal-close]').forEach(btn => btn.addEventListener('click', () => close()));
+  activeModal = { root, close, setBusy };
+  dialog.focus({ preventScroll: true });
+  return activeModal;
 }
 
 export function renderLoading(text = 'Loading…') {
   return `
-    <div class="loading-panel">
+    <div class="loading-panel" role="status">
       <span class="spinner" aria-hidden="true"></span>
       <span>${escapeHtml(text)}</span>
     </div>

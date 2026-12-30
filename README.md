@@ -142,7 +142,7 @@ All agent tool calls pass through `invokeTool()` with zero-dependency strict JSO
 
 ### Offline-First Engine
 - By default (`STATIONPULSE_LLM_PROVIDER=none`), every orchestration stream runs the **deterministic offline fallback** engine with zero network calls or API keys required.
-- Optional external LLM providers can be configured via `STATIONPULSE_LLM_PROVIDER`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`, and any LLM output is still validated against the exact same external schemas, check allowlist, and invasive-instruction denylist.
+- Optional external LLM providers can be explicitly configured with `STATIONPULSE_LLM_PROVIDER` and the corresponding key. The provider may rank existing validated diagnostic causes only; local rules retain all action authority. Live provider compatibility is not part of the offline demo verification.
 
 ---
 
@@ -172,7 +172,11 @@ node --disable-warning=ExperimentalWarning scripts/simulate.js --json
 npm test
 ```
 
-Server defaults to `http://127.0.0.1:3000` (override with `PORT`, `HOST`, or `STATIONPULSE_DB_PATH`).
+Server defaults to `http://127.0.0.1:3000`; `PORT`, `STATIONPULSE_DB_PATH`, and loopback-only `HOST` (`localhost`, `127.0.0.1`, or `::1`) are configurable. Roles are simulated, not real authentication. Do not expose this local prototype through a public proxy or tunnel.
+
+Operations **New simulation** explicitly creates a fresh sibling database directory instead of deleting prior history. Its generated ID is shown in the UI. The running server uses the new generation; a restart with the original configuration opens the original database. To resume the new generation, explicitly set `STATIONPULSE_DB_PATH` to its `stationpulse.db` file. For the default `./data/stationpulse.db`, use `STATIONPULSE_DB_PATH="./data/<generation-id>/stationpulse.db" npm start`. A custom database creates the new directory alongside that database. Never delete a previous generation to reset it.
+
+Optional browser verification with an already installed Chromium/Chrome binary: `CHROMIUM_BIN="/path/to/chromium" node scripts/verify-role-ui.mjs`. It uses isolated fixtures and prints its screenshot/results directory; no package installation, live provider, or equipment access. See [interface verification](docs/INTERFACE-VERIFICATION.md).
 
 ---
 

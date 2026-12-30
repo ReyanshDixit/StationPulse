@@ -1,436 +1,121 @@
 import { api } from '../api.js';
-import {
-  CATEGORY_LABELS,
-  escapeHtml,
-  formatRelativeTime,
-  freshnessBadge,
-  getAffectedBays,
-  getMissingQuestions,
-  getRecommendedCheckIds,
-  renderErrorBanner,
-  renderLoading,
-  renderStationBayTiles,
-  severityBadge,
-  stateBadge,
-  stationStatusBadge,
-  toast,
-} from '../components.js';
+import { CATEGORY_LABELS,escapeHtml,formatRelativeTime,freshnessBadge,getAffectedBays,renderErrorBanner,renderLoading,renderStationBayTiles,severityBadge,stateBadge,stationStatusBadge,toast } from '../components.js';
 import { openNewFaultModal } from './ops.js';
+import { deriveViewPolicy,routeGuard,setFormBusy,simulated } from './view-policy.js';
 
-export async function renderPartnerView(container, ctx) {
+const observation=(value,unit)=>Number.isFinite(value)?`${value.toFixed(1)} ${unit}`:'Unavailable';
+
+export async function renderPartnerView(container,ctx) {
   container.classList.remove('app-main--narrow');
-  container.innerHTML = renderLoading('Loading partner station workspace…');
-
-  let selectedStationId = ctx.selectedPartnerStationId || 'STN-NCR-01';
-  let lastError = null;
+  container.innerHTML=renderLoading('Loading simulated partner workspace…');
+  const guard=routeGuard(ctx);
+  let selectedStationId=ctx.selectedPartnerStationId||'STN-NCR-01';
+  let selectedIncidentId=null;
+  let lastError=null;
+  let busy=false;
 
   async function loadAndRender() {
+    const ticket=guard.next();
+    if(!guard.current(ticket))return;
     try {
-      const [stations, incidents, catalog] = await Promise.all([
-        api.getStations(),
-        api.getIncidents({ station_id: selectedStationId }),
-        api.getCatalog(),
-      ]);
-      const station = stations.find((s) => s.id === selectedStationId) || stations[0];
-      if (station) {
-        selectedStationId = station.id;
-        ctx.selectedPartnerStationId = station.id;
-      }
-
-      const activeIncidents = incidents.filter((i) => i.state !== 'CLOSED');
-      const primaryIncSummary = activeIncidents[0] || incidents[0] || null;
-      let incidentBundle = null;
-      if (primaryIncSummary) {
-        incidentBundle = await api.getIncident(primaryIncSummary.id || primaryIncSummary.code);
-      }
-
-      draw({ stations, station, incidents, incidentBundle, catalog });
-    } catch (err) {
-      container.innerHTML = renderErrorBanner(err, 'Partner workspace failed to load');
+      const stations=(await api.getStations()).filter(s=>simulated(s.is_simulated));
+      if(!guard.current(ticket))return;
+      const station=stations.find(s=>s.id===selectedStationId)||stations[0];
+      if(!station){container.innerHTML='<div class="panel"><div class="empty-state">No simulated stations available.</div></div>';return;}
+      selectedStationId=station.id;
+      ctx.selectedPartnerStationId=station.id;
+      const incidents=await api.getIncidents({station_id:station.id});
+      if(!guard.current(ticket))return;
+      const primary=incidents.find(i=>i.id===selectedIncidentId)||incidents.find(i=>i.state!=='CLOSED')||incidents[0]||null;
+      selectedIncidentId=primary?.id || null;
+      const bundle=primary?await api.getIncident(primary.id):null;
+      if(!guard.current(ticket))return;
+      draw(stations,station,incidents,bundle);
+    }catch(err){
+      if(!guard.current(ticket))return;
+      container.innerHTML=`${renderErrorBanner(err,'Partner workspace failed to load')}<button type="button" class="btn" id="partner-retry">Retry</button>`;
+      container.querySelector('#partner-retry')?.addEventListener('click',loadAndRender);
     }
   }
 
-  function draw({ stations, station, incidents, incidentBundle, catalog }) {
-    const tel = station?.latest_telemetry || incidentBundle?.telemetry || null;
-    const isFresh = station?.telemetry_fresh !== false;
-    const ageMin = station?.telemetry_age_minutes;
-    const inc = incidentBundle?.incident || null;
-    const approvedList = incidentBundle?.approved_checks || catalog?.approved_checks || [];
-    const checkMap = Object.fromEntries(approvedList.map((c) => [c.id, c]));
-    const recommendedIds = inc ? getRecommendedCheckIds(inc) : [];
-    const checksToShow = recommendedIds.length
-      ? recommendedIds.map((id) => checkMap[id]).filter(Boolean)
-      : approvedList.slice(0, 4);
-    const executions = incidentBundle?.check_executions || [];
-    const execByCheck = {};
-    executions.forEach((ex) => {
-      execByCheck[ex.check_id] = ex;
+  function draw(stations,station,incidents,bundle) {
+    const inc=bundle?.incident;
+    const policy=deriveViewPolicy(bundle,'partner');
+    const telemetry=station.latest_telemetry;
+    const checks=policy.checkList;
+    const latestCheck=new Map((bundle?.check_executions||[]).map(row=>[row.check_id,row]));
+    const reportModal=()=>openNewFaultModal({stations,defaultStationId:station.id,reporterRole:'partner',onCreated:r=>{selectedStationId=r.incident.station_id;selectedIncidentId=r.incident.id;loadAndRender();}});
+    const options=stations.map(s=>`<option value="${escapeHtml(s.id)}"${s.id===station.id?' selected':''}>${escapeHtml(s.name)}</option>`).join('');
+    const incidentOptions=incidents.map(i=>`<option value="${escapeHtml(i.id)}"${i.id===selectedIncidentId?' selected':''}>${escapeHtml(i.code)} · ${escapeHtml(i.state)} · ${escapeHtml(i.title)}</option>`).join('');
+
+    const checkHtml=policy.canCheck?checks.map(chk=>{
+      const last=latestCheck.get(chk.id);
+      return `<article class="check-item"><div class="check-item__head"><strong>${escapeHtml(chk.title)}</strong>${last?`<span class="badge ${last.outcome==='PASS'?'badge--emerald':last.outcome==='FAIL'?'badge--danger':'badge--amber'}">${escapeHtml(last.outcome)}</span>`:''}</div>
+        <p class="text-xs muted">${escapeHtml(chk.id)} · Record a simulated fixture outcome only.</p>
+        <form data-check-form="${escapeHtml(chk.id)}" class="stack-sm">
+          <label class="form-label">Simulated outcome <select class="select" name="outcome" required><option value="">Choose outcome</option><option value="PASS">Pass</option><option value="FAIL">Fail</option><option value="UNABLE">Unable</option></select></label>
+          <label class="form-label">Observation (optional)<input class="input" name="note" maxlength="1000" type="text" /></label>
+          <button type="submit" class="btn btn--sm">Record outcome</button>
+        </form></article>`;
+    }).join(''):`<div class="banner ${inc?.safety_locked?'banner--danger':'banner--amber'}" role="status"><div class="banner__content">${inc?.safety_locked?'Safety lock active. Guided checks are blocked. Human Ops review is required.':inc?.state==='CLOSED'?'Incident is closed. No further actions are available.':bundle?.guided_check_gate?.safety_lock_required===true?'A new simulated hazard requires review. Guided checks are blocked.':!policy.scopedFresh?'Fresh telemetry for every affected bay is required before recording guided outcomes.':bundle?.guided_check_gate?.allowed!==true?'The current server safety gate does not permit guided outcomes.':'No guided action is permitted in this state.'}</div></div>`;
+
+    container.innerHTML=`<div class="section-stack">
+      <div class="page-header"><div><h1 class="page-title">Partner Station</h1><p class="page-subtitle">Record simulated observations and approved test outcomes. This workspace cannot control equipment.</p></div><div class="page-actions"><button type="button" class="btn" id="partner-refresh-btn">Refresh</button><button type="button" class="btn btn--primary" id="partner-report-btn">Report fault</button></div></div>
+      ${lastError?renderErrorBanner(lastError):''}
+      <section class="panel"><div class="panel-header"><h2 class="panel-title">${escapeHtml(station.name)}</h2>${stationStatusBadge(station.status)}</div><div class="panel-body stack-md">
+      <label class="form-label" for="partner-station-select">Station</label><select class="select" id="partner-station-select">${options}</select>
+      <div class="row-gap">${freshnessBadge(station.telemetry_fresh===true,station.telemetry_age_minutes)}<span class="text-xs muted">${escapeHtml(station.ready_batteries_count??'—')} simulated ready packs</span></div>
+      <div class="bay-row">${renderStationBayTiles(station.bays||[])}</div>
+      ${telemetry?`<p class="text-xs muted">Station snapshot · Bay ${escapeHtml(telemetry.bay_code||'station-wide')} · ${escapeHtml(formatRelativeTime(telemetry.observed_at))}. Not proof for other bays.</p><div class="grid-telemetry">${[['Mains',telemetry.mains_voltage_v,'V'],['Output',telemetry.output_voltage_v,'V'],['Current',telemetry.output_current_a,'A'],['Pack temperature',telemetry.pack_temp_c,'°C']].map(([label,value,unit])=>`<div class="metric-box"><div class="metric-box__label">${label}</div><div class="metric-box__value">${observation(value,unit)}</div></div>`).join('')}</div>`:'<p class="text-sm muted">No simulated telemetry snapshot is available.</p>'}
+      </div></section>
+      ${inc?`<div class="grid-partner"><div class="section-stack"><section class="panel"><div class="panel-header"><div class="row-gap"><h2 class="panel-title">Incident</h2>${stateBadge(inc.state)}${severityBadge(inc.severity)}</div><button type="button" class="btn btn--sm" id="partner-open-detail">Open detail</button></div><div class="panel-body stack-md">
+       <label class="form-label" for="partner-incident-select">Incident at this station</label><select class="select" id="partner-incident-select">${incidentOptions}</select>
+       <strong>${escapeHtml(inc.title)}</strong><p class="text-sm secondary">${escapeHtml(inc.description)}</p><div class="text-xs muted">${escapeHtml(CATEGORY_LABELS[inc.category]||inc.category)} · Bays: ${escapeHtml(getAffectedBays(inc).join(', '))}</div>
+       <h3 class="subhead">Approved simulated checks</h3><div class="check-list">${checkHtml}</div>
+      </div></section></div><div class="section-stack">
+        <section class="panel"><div class="panel-header"><h2 class="panel-title">Site observations</h2></div><div class="panel-body stack-md">
+        ${policy.canInfo?`<form id="partner-info-form" class="stack-sm"><label class="form-label" for="pi-led">Recorded LED status</label><select id="pi-led" class="select" name="led_color"><option value="">Unknown</option><option value="amber_blink">Amber blinking</option><option value="solid_green">Solid green</option><option value="solid_red">Solid red</option><option value="dark">Dark / off</option></select>
+          <label class="form-label" for="pi-bays">Other bays recorded operational?</label><select id="pi-bays" class="select" name="other_bays_working"><option value="">Unknown</option><option value="yes">Yes</option><option value="no">No</option></select>
+          <label class="form-label" for="pi-odor">Simulated odor or smoke report</label><select id="pi-odor" class="select" name="burnt_odor_or_smoke"><option value="">Unknown</option><option value="no">None recorded</option><option value="yes - burnt smell observed">Hazard recorded</option></select>
+          <label class="form-label" for="pi-notes">Additional simulated observations</label><textarea id="pi-notes" class="textarea" name="notes" maxlength="1000"></textarea><button type="submit" class="btn btn--primary btn--sm">Submit observations</button></form>`:'<p class="text-sm muted">No observation can be accepted in the current server state. Read-only history remains available.</p>'}</div></section>
+        <section class="panel"><div class="panel-header"><h2 class="panel-title">Next action</h2></div><div class="panel-body stack-sm">
+         ${policy.canVerify?'<button type="button" class="btn btn--primary" id="partner-run-verify">Run simulated AUTO verification</button>':inc.state==='VERIFIED'&&policy.canReview?'<p class="text-sm">Review the exact latest verification in incident detail before confirming.</p>':inc.safety_locked?'<p class="text-sm">Await Ops assignment and simulated technician evidence. Partners cannot release locks or record repair completion.</p>':'<p class="text-sm">Wait for the next permitted workflow action.</p>'}
+         <button type="button" class="btn btn--sm" id="partner-goto-detail">Review incident detail</button>
+        </div></section>
+      </div></div>`:'<div class="panel"><div class="empty-state"><strong>No incidents recorded at this station.</strong><span>Current availability is based only on simulated evidence.</span></div></div>'}
+    </div>`;
+
+    const action=async(fn,form,message)=>{
+      if(busy)return;
+      busy=true;lastError=null;setFormBusy(form,true);
+      try{const result=await fn();if(message)toast(typeof message==='function'?message(result):message,{type:'success'});}
+      catch(err){lastError=err;}
+      finally{busy=false;await loadAndRender();}
+    };
+    container.querySelector('#partner-refresh-btn')?.addEventListener('click',()=>{if(!busy){lastError=null;loadAndRender();}});
+    container.querySelector('#partner-station-select')?.addEventListener('change',e=>{selectedStationId=e.target.value;selectedIncidentId=null;lastError=null;loadAndRender();});
+    container.querySelector('#partner-incident-select')?.addEventListener('change',e=>{selectedIncidentId=e.target.value;lastError=null;loadAndRender();});
+    container.querySelector('#partner-report-btn')?.addEventListener('click',reportModal);
+    if(!inc)return;
+    const actor={actor_role:'partner',actor_name:'Simulated partner'};
+    const open=()=>ctx.openIncident(inc.id);
+    container.querySelector('#partner-open-detail')?.addEventListener('click',open);
+    container.querySelector('#partner-goto-detail')?.addEventListener('click',open);
+    container.querySelectorAll('[data-check-form]').forEach(form=>form.addEventListener('submit',e=>{
+      e.preventDefault();
+      if(!deriveViewPolicy(bundle,'partner').canCheck)return;
+      const fd=new FormData(form),outcome=fd.get('outcome'),checkId=form.dataset.checkForm;
+      if(!['PASS','FAIL','UNABLE'].includes(outcome)||!checks.some(c=>c.id===checkId))return;
+      action(()=>api.executeCheck(inc.id,{...actor,check_id:checkId,outcome,note:String(fd.get('note')||'').trim()}),form,'Simulated outcome recorded.');
+    }));
+    container.querySelector('#partner-info-form')?.addEventListener('submit',e=>{
+      e.preventDefault();
+      if(!policy.canInfo)return;
+      const fd=new FormData(e.target);
+      const answers=Object.fromEntries([...fd].map(([key,value])=>[key,String(value).trim()]).filter(([,value])=>value));
+      action(()=>api.submitInfo(inc.id,{...actor,answers}),e.target,'Simulated observations recorded.');
     });
-    const missingQuestions = inc ? getMissingQuestions(inc) : [];
-
-    const stationOptions = stations
-      .map(
-        (s) => `<option value="${escapeHtml(s.id)}"${s.id === selectedStationId ? ' selected' : ''}>${escapeHtml(s.name)} (${escapeHtml(s.id)})</option>`
-      )
-      .join('');
-
-    container.innerHTML = `
-      <div class="section-stack">
-        <div class="page-header">
-          <div>
-            <h1 class="page-title">Partner Station Workspace</h1>
-            <p class="page-subtitle">Safe, non-invasive guided diagnostics for site operators. Escalation and hardware faults are handled by certified technicians.</p>
-          </div>
-          <div class="page-actions">
-            <select class="select" id="partner-station-select" style="width:auto;min-width:240px;" aria-label="Select partner station">
-              ${stationOptions}
-            </select>
-            <button type="button" class="btn btn--primary" id="partner-report-btn">+ Report Fault</button>
-          </div>
-        </div>
-
-        ${lastError ? renderErrorBanner(lastError) : ''}
-
-        <section class="panel">
-          <div class="panel-header">
-            <div class="row-gap">
-              <h2 class="panel-title">${escapeHtml(station?.name || selectedStationId)}</h2>
-              <span class="mono text-xs muted">${escapeHtml(station?.id || '')}</span>
-              ${stationStatusBadge(station?.status)}
-            </div>
-            <div class="row-gap">
-              ${freshnessBadge(isFresh, ageMin, isFresh ? 'TELEMETRY FRESH' : 'TELEMETRY STALE')}
-              <span class="badge badge--neutral mono">${escapeHtml(station?.ready_batteries_count ?? 0)} ready packs</span>
-            </div>
-          </div>
-          <div class="panel-body stack-md">
-            <div class="bay-row" style="max-width:460px;">${renderStationBayTiles(station?.bays || [])}</div>
-            ${
-              tel
-                ? `
-                <div class="grid-telemetry">
-                  <div class="metric-box">
-                    <div class="metric-box__label">Mains Voltage</div>
-                    <div class="metric-box__value${tel.mains_voltage_v < 195 || tel.mains_voltage_v > 255 ? ' metric-box__value--danger' : ''}">${escapeHtml(Number(tel.mains_voltage_v).toFixed(1))} V</div>
-                  </div>
-                  <div class="metric-box">
-                    <div class="metric-box__label">Output Voltage</div>
-                    <div class="metric-box__value">${escapeHtml(Number(tel.output_voltage_v).toFixed(1))} V</div>
-                  </div>
-                  <div class="metric-box">
-                    <div class="metric-box__label">Output Current</div>
-                    <div class="metric-box__value">${escapeHtml(Number(tel.output_current_a).toFixed(1))} A</div>
-                  </div>
-                  <div class="metric-box">
-                    <div class="metric-box__label">Pack Temp</div>
-                    <div class="metric-box__value${tel.pack_temp_c > 45 ? ' metric-box__value--danger' : ''}">${escapeHtml(Number(tel.pack_temp_c).toFixed(1))} °C</div>
-                  </div>
-                  <div class="metric-box">
-                    <div class="metric-box__label">Error Code</div>
-                    <div class="metric-box__value${tel.error_code ? ' metric-box__value--amber' : ' metric-box__value--emerald'}" style="font-size:13px;">${escapeHtml(tel.error_code || 'NONE')}</div>
-                  </div>
-                  <div class="metric-box">
-                    <div class="metric-box__label">Observed</div>
-                    <div class="metric-box__value" style="font-size:13px;">${escapeHtml(formatRelativeTime(tel.observed_at))}</div>
-                  </div>
-                </div>
-              `
-                : `<div class="muted text-sm">No simulated telemetry snapshot available for this station yet.</div>`
-            }
-          </div>
-        </section>
-
-        <div class="grid-partner">
-          <div class="section-stack">
-            ${
-              inc
-                ? `
-                <section class="panel">
-                  <div class="panel-header">
-                    <div class="row-gap">
-                      <span class="mono fw-700">${escapeHtml(inc.code)}</span>
-                      ${stateBadge(inc.state)}
-                      ${severityBadge(inc.severity)}
-                      ${inc.safety_locked ? '<span class="badge badge--danger badge--mono">SAFETY LOCK</span>' : ''}
-                    </div>
-                    <button type="button" class="btn btn--xs" id="partner-open-detail">Full Detail</button>
-                  </div>
-                  <div class="panel-body stack-md">
-                    <div>
-                      <div class="fw-700" style="font-size:15px;">${escapeHtml(inc.title)}</div>
-                      <div class="text-sm secondary" style="margin-top:3px;">${escapeHtml(inc.description)}</div>
-                      <div class="text-xs muted" style="margin-top:6px;">
-                        Category: <span class="mono">${escapeHtml(CATEGORY_LABELS[inc.category] || inc.category)}</span> · Bays: <span class="mono">${escapeHtml(getAffectedBays(inc).join(', '))}</span>
-                      </div>
-                    </div>
-
-                    ${
-                      inc.safety_locked
-                        ? `<div class="banner banner--danger">
-                            <div class="banner__content">
-                              <div class="banner__title">Guided checks disabled by Safety Gate</div>
-                              <div>Keep at least 2m clearance from the affected bays. Do not touch connectors or reset breakers. Await certified technician dispatch.</div>
-                            </div>
-                          </div>`
-                        : `
-                        <div>
-                          <h3 class="subhead">Approved Non-Invasive Checks</h3>
-                          <div class="check-list">
-                            ${checksToShow
-                              .map((chk) => {
-                                const done = execByCheck[chk.id];
-                                return `
-                                  <div class="check-item">
-                                    <div class="check-item__head">
-                                      <div>
-                                        <span class="check-item__title">${escapeHtml(chk.title)}</span>
-                                        <span class="badge badge--neutral badge--mono" style="margin-left:6px;">${escapeHtml(chk.id)}</span>
-                                      </div>
-                                      ${
-                                        done
-                                          ? `<span class="badge ${done.outcome === 'PASS' ? 'badge--emerald' : done.outcome === 'FAIL' ? 'badge--danger' : 'badge--amber'} badge--mono">${escapeHtml(done.outcome)}</span>`
-                                          : `<span class="text-xs muted">~${escapeHtml(chk.estimated_minutes || 2)}m</span>`
-                                      }
-                                    </div>
-                                    <p class="check-item__desc">${escapeHtml(chk.instruction)}</p>
-                                    <form class="check-item__controls" data-check-form="${escapeHtml(chk.id)}">
-                                      <input class="input" name="note" type="text" placeholder="Optional observation note…" style="flex:1;min-width:160px;padding:6px 9px;font-size:12.5px;" />
-                                      <button type="submit" name="outcome" value="PASS" class="btn btn--xs" style="border-color:var(--accent);color:var(--accent);">PASS</button>
-                                      <button type="submit" name="outcome" value="FAIL" class="btn btn--xs btn--danger-outline">FAIL</button>
-                                      <button type="submit" name="outcome" value="UNABLE" class="btn btn--xs">UNABLE</button>
-                                    </form>
-                                  </div>
-                                `;
-                              })
-                              .join('')}
-                          </div>
-                        </div>
-                      `
-                    }
-                  </div>
-                </section>
-              `
-                : `
-                <section class="panel">
-                  <div class="panel-body">
-                    <div class="empty-state">
-                      <strong>No active incident at ${escapeHtml(station?.name || selectedStationId)}.</strong>
-                      <span>All bays appear healthy. Use "+ Report Fault" if an operator notices an issue.</span>
-                    </div>
-                  </div>
-                </section>
-              `
-            }
-          </div>
-
-          <div class="section-stack">
-            <div class="banner banner--danger">
-              <div class="banner__content">
-                <div class="banner__title">What Partners Must Never Do</div>
-                <ul class="banner__list">
-                  <li>Never open, unscrew, or dismantle charger enclosures or cabinets.</li>
-                  <li>Never force, hold, or tape a tripped MCB/RCCB breaker UP.</li>
-                  <li>Never handle, pry, or force-charge swollen, venting, or hot battery packs.</li>
-                  <li>Never touch metal dock pins or internal wiring during suspected faults.</li>
-                </ul>
-              </div>
-            </div>
-
-            ${
-              inc
-                ? `
-                <section class="panel">
-                  <div class="panel-header">
-                    <h2 class="panel-title">Missing Info &amp; Site Observations</h2>
-                  </div>
-                  <div class="panel-body stack-md">
-                    ${
-                      missingQuestions.length
-                        ? `<div class="banner banner--amber">
-                            <div class="banner__content">
-                              <div class="banner__title">Requested by Triage Agent</div>
-                              <ul class="banner__list">${missingQuestions.map((q) => `<li>${escapeHtml(q)}</li>`).join('')}</ul>
-                            </div>
-                          </div>`
-                        : `<div class="text-xs muted">No outstanding triage questions. You can still submit additional site observations below.</div>`
-                    }
-                    <form id="partner-info-form" class="stack-sm">
-                      <div class="form-grid">
-                        <div class="form-field">
-                          <label class="form-label" for="pi-led">Front LED Color</label>
-                          <select class="select" id="pi-led" name="led_color">
-                            <option value="amber_blink">Amber blinking</option>
-                            <option value="solid_green">Solid green</option>
-                            <option value="solid_red">Solid red</option>
-                            <option value="dark">Dark / off</option>
-                          </select>
-                        </div>
-                        <div class="form-field">
-                          <label class="form-label" for="pi-bays">Other Bays Working?</label>
-                          <select class="select" id="pi-bays" name="other_bays_working">
-                            <option value="yes">Yes — adjacent bays online</option>
-                            <option value="no">No — station-wide outage</option>
-                          </select>
-                        </div>
-                        <div class="form-field">
-                          <label class="form-label" for="pi-odor">Burnt Odor / Smoke?</label>
-                          <select class="select" id="pi-odor" name="burnt_odor_or_smoke">
-                            <option value="no">No odor or smoke</option>
-                            <option value="yes - burnt smell observed">Yes — burnt smell / smoke</option>
-                          </select>
-                        </div>
-                        <div class="form-field">
-                          <label class="form-label" for="pi-breaker">Main Breaker Position</label>
-                          <select class="select" id="pi-breaker" name="breaker_status">
-                            <option value="UP">UP (normal)</option>
-                            <option value="DOWN">DOWN (tripped)</option>
-                          </select>
-                        </div>
-                      </div>
-                      <div class="form-field">
-                        <label class="form-label" for="pi-notes">Additional Notes</label>
-                        <textarea class="textarea" id="pi-notes" name="notes" placeholder="Describe what you observe from a safe distance…"></textarea>
-                      </div>
-                      <div>
-                        <button type="submit" class="btn btn--primary btn--sm">Submit Info Evidence</button>
-                      </div>
-                    </form>
-                  </div>
-                </section>
-
-                <section class="panel">
-                  <div class="panel-header">
-                    <h2 class="panel-title">Quick Partner Actions</h2>
-                  </div>
-                  <div class="panel-body stack-sm">
-                    <form id="partner-repair-note" class="stack-sm">
-                      <label class="form-label" for="pr-summary">Record Simple Remediation Note</label>
-                      <input class="input" id="pr-summary" name="summary" type="text" placeholder="e.g., Reseated external dock plug; bay LED returned green" required minlength="5" />
-                      <div class="btn-group">
-                        <button type="submit" class="btn btn--sm">Log Repair Note</button>
-                        <button type="button" class="btn btn--info-outline btn--sm" id="partner-run-verify">Run Fresh Verification</button>
-                        <button type="button" class="btn btn--ghost btn--sm" id="partner-goto-detail">Open Incident Detail →</button>
-                      </div>
-                    </form>
-                  </div>
-                </section>
-              `
-                : ''
-            }
-          </div>
-        </div>
-      </div>
-    `;
-
-    container.querySelector('#partner-station-select')?.addEventListener('change', (e) => {
-      selectedStationId = e.target.value;
-      ctx.selectedPartnerStationId = selectedStationId;
-      lastError = null;
-      loadAndRender();
-    });
-
-    container.querySelector('#partner-report-btn')?.addEventListener('click', () => {
-      openNewFaultModal({
-        stations,
-        defaultStationId: selectedStationId,
-        onCreated: () => loadAndRender(),
-      });
-    });
-
-    if (inc) {
-      const openDet = () => ctx.openIncident(inc.id || inc.code);
-      container.querySelector('#partner-open-detail')?.addEventListener('click', openDet);
-      container.querySelector('#partner-goto-detail')?.addEventListener('click', openDet);
-
-      container.querySelectorAll('[data-check-form]').forEach((form) => {
-        form.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          lastError = null;
-          const checkId = form.getAttribute('data-check-form');
-          const outcome = e.submitter?.value || 'PASS';
-          const note = form.note.value.trim();
-          try {
-            await api.executeCheck(inc.id || inc.code, {
-              check_id: checkId,
-              outcome,
-              actor_role: 'partner',
-              actor_name: inc.reporter_name || 'Site Partner',
-              ...(note ? { note } : {}),
-            });
-            toast(`Recorded ${checkId}: ${outcome}.`, { type: outcome === 'PASS' ? 'success' : 'warn' });
-            await loadAndRender();
-          } catch (err) {
-            lastError = err;
-            draw({ stations, station, incidents, incidentBundle, catalog });
-          }
-        });
-      });
-
-      container.querySelector('#partner-info-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        lastError = null;
-        const fd = new FormData(e.target);
-        try {
-          await api.submitInfo(inc.id || inc.code, {
-            actor_role: 'partner',
-            actor_name: inc.reporter_name || 'Site Partner',
-            answers: {
-              led_color: fd.get('led_color'),
-              other_bays_working: fd.get('other_bays_working'),
-              burnt_odor_or_smoke: fd.get('burnt_odor_or_smoke'),
-              breaker_status: fd.get('breaker_status'),
-              notes: (fd.get('notes') || '').trim(),
-            },
-          });
-          toast('Site observations recorded and re-checked by Safety Gate.', { type: 'success' });
-          await loadAndRender();
-        } catch (err) {
-          lastError = err;
-          draw({ stations, station, incidents, incidentBundle, catalog });
-        }
-      });
-
-      container.querySelector('#partner-repair-note')?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        lastError = null;
-        const summary = e.target.summary.value.trim();
-        try {
-          await api.recordRepairEvidence(inc.id || inc.code, {
-            actor_role: 'partner',
-            actor_name: inc.reporter_name || 'Site Partner',
-            summary,
-            ready_for_verification: true,
-          });
-          toast('Remediation note recorded.', { type: 'success' });
-          await loadAndRender();
-        } catch (err) {
-          lastError = err;
-          draw({ stations, station, incidents, incidentBundle, catalog });
-        }
-      });
-
-      container.querySelector('#partner-run-verify')?.addEventListener('click', async () => {
-        lastError = null;
-        try {
-          const res = await api.runVerification(inc.id || inc.code, {
-            actor_role: 'partner',
-            actor_name: inc.reporter_name || 'Site Partner',
-            mode: 'AUTO',
-            note: 'Partner-triggered fresh simulated health check',
-          });
-          const passed = res?.verification_check?.result === 'PASS' && res?.gate?.allowed;
-          toast(
-            passed ? 'Fresh health verification PASSED!' : `Verification blocked: ${(res?.gate?.reasons || []).join('; ') || 'check failed'}`,
-            { type: passed ? 'success' : 'error' }
-          );
-          await loadAndRender();
-        } catch (err) {
-          lastError = err;
-          draw({ stations, station, incidents, incidentBundle, catalog });
-        }
-      });
-    }
+    container.querySelector('#partner-run-verify')?.addEventListener('click',()=>{if(policy.canVerify)action(()=>api.runVerification(inc.id,{...actor,mode:'AUTO'}),null,r=>r.gate?.allowed?'Verification accepted. Human review remains required.':'Verification recorded; gate remains blocked.');});
   }
-
   await loadAndRender();
 }

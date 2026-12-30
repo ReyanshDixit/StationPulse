@@ -1,5 +1,8 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { TextDecoder } from 'node:util';
 import { CONFIG } from '../config.js';
-import { verifyAuditChain, verifyAuditHistory } from '../db/database.js';
+import { verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
+import { containsCredentialText } from '../agent/tools.js';
 import { APPROVED_CHECKS, CATEGORY_LABELS } from '../shared/catalog.js';
 import { ALLOWED_TRANSITIONS, INCIDENT_STATES, STATE_LABELS } from '../shared/state-machine.js';
 import {
@@ -26,77 +29,396 @@ import {
   simulateTelemetry,
 } from '../services/station-service.js';
 
-const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
+export const MAX_BODY_BYTES = 1024 * 1024;
+const MUTATION_MAX_ENTRIES = 256;
+const MUTATION_TTL_MS = 5 * 60 * 1000;
+const MUTATION_MAX_INFLIGHT = 16;
+const MUTATION_MAX_ENTRY_BYTES = 512 * 1024;
+const MUTATION_TOTAL_BYTES = 8 * 1024 * 1024;
+const KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const PATH_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const staticErrors = Object.freeze({
+  INTERNAL_ERROR: 'An unexpected error occurred.',
+  REQUEST_ERROR: 'The request could not be completed.',
+  INVALID_JSON: 'Request body must be a valid UTF-8 JSON object.',
+  INVALID_CONTENT_TYPE: 'Content-Type must be application/json with UTF-8 encoding.',
+  UNSUPPORTED_CONTENT_ENCODING: 'Compressed request bodies are not supported.',
+  PAYLOAD_TOO_LARGE: 'Request body exceeds 1048576 bytes.',
+  INVALID_CONTENT_LENGTH: 'Invalid request body length.',
+  INVALID_BODY: 'Request body must be a bounded JSON object without forbidden properties.',
+  BODY_INCOMPLETE: 'Request body was incomplete.',
+  INVALID_PATH_PARAM: 'Invalid URL path parameter.',
+  INVALID_QUERY: 'Invalid query parameter.',
+  VALIDATION_ERROR: 'Request body does not match the endpoint schema.',
+  SYNTHETIC_DATA_REQUIRED: 'Only synthetic records without credential-like text are accepted.',
+  STATION_NOT_FOUND: 'Station not found.',
+  INCIDENT_NOT_FOUND: 'Incident not found.',
+  INVALID_BAY: 'Invalid or duplicate bay identifier.',
+  INVALID_PRESET: 'Invalid telemetry preset.',
+  INVALID_STOCK_REQUIREMENT: 'Minimum ready packs must be 1–20.',
+  ROUTE_NOT_FOUND: 'API endpoint not found.',
+  INVALID_STATE: 'Unknown incident state.',
+  INVALID_TRANSITION: 'Incident state transition is not permitted.',
+  TERMINAL_STATE: 'Closed incidents cannot be modified.',
+  SAFETY_LOCKED: 'Guided checks are blocked by the safety gate.',
+  HANDOFF_FAILED: 'Bounded draft preparation failed.',
+  LOCK_FAILED: 'Bounded simulated bay lock failed.',
+  CHECK_SCOPE_DENIED: 'Check is not permitted for this incident state or category.',
+  CHECK_RECORD_FAILED: 'Bounded simulated check recording failed.',
+  UNAPPROVED_CHECK: 'Check is not in the approved diagnostic catalog.',
+  TELEMETRY_NOT_FRESH: 'Fresh scoped simulated telemetry is required.',
+  TECHNICIAN_EVIDENCE_REQUIRED: 'Assigned technician completion is required.',
+  FORBIDDEN_ROLE: 'The simulated role is not permitted to complete this action.',
+  AGENT_CANNOT_CLOSE: 'Only human simulated roles may close incidents.',
+  AGENT_CANNOT_CONFIRM: 'Only human simulated roles may confirm incidents.',
+  ATTESTATION_REQUIRED: 'Explicit human attestation is required.',
+  INVALID_STATE_FOR_CONFIRMATION: 'Closure confirmation requires VERIFIED state.',
+  STALE_CONFIRMATION: 'Review the exact current valid verification check before confirming.',
+  CLOSURE_GATE_BLOCKED: 'Closure blocked by the deterministic closure gate.',
+  RESTORE_FAILED: 'Atomic simulated bay restoration failed.',
+  AUDIT_CHAIN_INVALID: 'Audit integrity or replay check failed.',
+  STREAM_STATE_DENIED: 'The stream is not permitted for this incident state.',
+  STALE_TRIAGE: 'Incident evidence changed; review the current simulation state before retrying.',
+  STALE_STREAM: 'Incident revision changed; review the current simulation state before retrying.',
+  CHECK_EVIDENCE_DENIED: 'Guided check evidence is not the latest permitted record.',
+  SIMULATION_SCOPE_DENIED: 'Only simulated stations are supported.',
+  NOT_READY: 'The simulation database is not ready or its audit history is invalid.',
+  RESET_REQUIRES_NEW_GENERATION: 'Confirm a new isolated simulation generation; existing audit history is preserved.',
+  RESET_BUSY: 'Other simulation requests are still active; retry after they finish.',
+  RESET_AUDIT_INVALID: 'Existing audit history cannot be verified. Preserve it and start a separate simulation database.',
+  RESET_GENERATION_LIMIT: 'Simulation generation retention limit reached; preserve existing history.',
+  RESET_UNAVAILABLE: 'A new isolated simulation generation cannot be created.',
+  IDEMPOTENCY_KEY_INVALID: 'Idempotency-Key must contain 1 to 128 permitted ASCII characters.',
+  IDEMPOTENCY_CONFLICT: 'This Idempotency-Key was already used for a different request.',
+  IDEMPOTENCY_CAPACITY: 'Idempotency capacity is temporarily exhausted; retry after the indicated interval.',
+  IDEMPOTENCY_RESULT_UNAVAILABLE: 'The operation completed but its result exceeded the replay bound; inspect the current simulation state before retrying.',
+  MUTATION_BUSY: 'Too many simulation mutations are active; retry later.',
+  BAD_URL: 'Invalid request URL.',
+  BAD_HOST: 'Invalid request host.',
+  HOST_DENIED: 'Request host is not allowed.',
+  ORIGIN_DENIED: 'Request origin is not allowed.',
+  FORBIDDEN_HOST: 'Request host is not allowed.',
+  FORBIDDEN_ORIGIN: 'Request origin is not allowed.',
+  INVALID_REQUEST_ID: 'Invalid request identifier.',
+  RATE_LIMITED: 'Request rate limit exceeded.',
+  REQUEST_TIMEOUT: 'Request timed out.',
+  REQUEST_CAPACITY: 'Request capacity exhausted.',
+  METHOD_NOT_ALLOWED: 'Request method is not allowed.'
+});
+const gatePredicates = ['verification_present','verification_passed','verification_fresh','verification_newer_than_repair','no_safety_lock','state_ready_to_close','human_confirmation_approved'];
+const gateReasons = new Set([
+  'No verification check record provided.',
+  'health_ok is not OK.',
+  'charge_cycle_ok is not OK.',
+  'soh_ok is not OK.',
+  'Verification result is not PASS.',
+  'Invalid or below-threshold charge voltage.',
+  'Invalid or below-threshold charge current.',
+  'Invalid or above-threshold temperature.',
+  'Verification evidence does not match the complete simulated incident scope.',
+  'Newer unsafe or invalid telemetry invalidates passing verification.',
+  'Verification is missing, stale, expired or invalid.',
+  'Verification requires qualifying completed repair or a safe guided resolution, and correct evidence ordering.',
+  'Safety lock requires later assigned technician completed repair and verification in the same incident scope.',
+  'Incident must be VERIFIED before closure.',
+  'Human approval with attestation must reference the exact latest verification.'
+]);
 
-export function sendJson(res, statusCode, payload) {
-  const body = JSON.stringify(payload);
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body),
-    'Cache-Control': 'no-store',
+function publicError(err) {
+  let statusCode = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode <= 599 ? err.statusCode : 500;
+  const code = statusCode === 500 ? 'INTERNAL_ERROR' : (typeof err?.code === 'string' && Object.hasOwn(staticErrors,err.code) ? err.code : 'REQUEST_ERROR');
+  const error = {code,message:staticErrors[code]};
+  if (code === 'VALIDATION_ERROR') error.details = {error_count:Array.isArray(err.details)?Math.min(err.details.length,100):1};
+  if (code === 'UNAPPROVED_CHECK') error.details = {approved_check_ids:APPROVED_CHECKS.map(c=>c.id)};
+  if (code === 'CLOSURE_GATE_BLOCKED' && err.details?.gate) {
+    const gate=err.details.gate;
+    error.details={gate:{allowed:false,
+      checks:Object.fromEntries(gatePredicates.map(key=>[key,gate.checks?.[key]===true])),
+      reasons:Array.isArray(gate.reasons)?[...new Set(gate.reasons.slice(0,32).map(reason=>gateReasons.has(reason)?reason:'A deterministic closure predicate failed.'))]:['A deterministic closure predicate failed.']}};
+  }
+  if (code === 'NOT_READY') error.details={audit_chain:{valid:false},status:'not_ready'};
+  return {statusCode,payload:{ok:false,error}};
+}
+
+function ensureRequestId(res) {
+  if (!res.getHeader('X-Request-ID')) res.setHeader('X-Request-ID',randomUUID());
+}
+
+function sendSerialized(res,statusCode,body) {
+  if (res.destroyed || res.writableEnded) return;
+  ensureRequestId(res);
+  res.writeHead(statusCode,{
+    'Content-Type':'application/json; charset=utf-8',
+    'Content-Length':Buffer.byteLength(body),
+    'Cache-Control':'no-store'
   });
   res.end(body);
 }
 
-export function sendOk(res, data, statusCode = 200) {
-  sendJson(res, statusCode, { ok: true, data });
+export function sendJson(res,statusCode,payload) {
+  return sendSerialized(res,statusCode,JSON.stringify(payload));
 }
 
-export function sendError(res, err) {
-  const statusCode = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
-  const code = err?.code || (statusCode === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR');
-  const message = err?.message || 'An unexpected error occurred.';
-  const errorPayload = { code, message };
-  if (err?.details !== undefined) {
-    errorPayload.details = err.details;
+export function sendOk(res,data,statusCode=200) {
+  return sendJson(res,statusCode,{ok:true,data});
+}
+
+export function sendError(res,err) {
+  const response=publicError(err);
+  if ([413,415].includes(response.statusCode)) res.setHeader('Connection','close');
+  return sendJson(res,response.statusCode,response.payload);
+}
+
+function boundedJsonObject(value) {
+  if (!value || typeof value!=='object' || Array.isArray(value)) return false;
+  const pending=[[value,0]];
+  let nodes=0;
+  while (pending.length) {
+    const [v,depth]=pending.pop();
+    if (++nodes>20000 || depth>32) return false;
+    if (typeof v==='number' && !Number.isFinite(v)) return false;
+    if (!v || typeof v!=='object') continue;
+    for (const key of Object.keys(v)) {
+      if (['__proto__','prototype','constructor'].includes(key)) return false;
+      pending.push([v[key],depth+1]);
+      if (pending.length>20000) return false;
+    }
   }
-  sendJson(res, statusCode, { ok: false, error: errorPayload });
+  return true;
+}
+
+function drainRejected(req) {
+  req.on('error',()=>{});
+  req.resume();
 }
 
 export async function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let totalBytes = 0;
-
-    req.on('data', (chunk) => {
-      totalBytes += chunk.length;
-      if (totalBytes > MAX_BODY_BYTES) {
-        reject(createHttpError(413, 'PAYLOAD_TOO_LARGE', `Request body exceeds ${MAX_BODY_BYTES} bytes.`));
-        req.destroy();
-        return;
-      }
+  const length=req.headers['content-length'];
+  if (length!==undefined && (typeof length!=='string' || !/^\d+$/.test(length))) {
+    drainRejected(req);
+    throw createHttpError(400,'INVALID_CONTENT_LENGTH');
+  }
+  if (length!==undefined && BigInt(length)>BigInt(MAX_BODY_BYTES)) {
+    drainRejected(req);
+    throw createHttpError(413,'PAYLOAD_TOO_LARGE');
+  }
+  const type=req.headers['content-type'];
+  if (typeof type!=='string' || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(type)) {
+    drainRejected(req);
+    throw createHttpError(415,'INVALID_CONTENT_TYPE');
+  }
+  const encoding=req.headers['content-encoding'];
+  if (encoding!==undefined && (typeof encoding!=='string'||encoding.toLowerCase()!=='identity')) {
+    drainRejected(req);
+    throw createHttpError(415,'UNSUPPORTED_CONTENT_ENCODING');
+  }
+  return new Promise((resolve,reject)=>{
+    let total=0;
+    let settled=false;
+    const chunks=[];
+    const fail=(err)=>{
+      if (settled) return;
+      settled=true;
+      chunks.length=0;
+      reject(err);
+    };
+    req.on('data',chunk=>{
+      if (settled) return;
+      total+=chunk.length;
+      if (total>MAX_BODY_BYTES) { fail(createHttpError(413,'PAYLOAD_TOO_LARGE')); return; }
       chunks.push(chunk);
     });
-
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) {
-        resolve({});
-        return;
-      }
+    req.on('aborted',()=>fail(createHttpError(400,'BODY_INCOMPLETE')));
+    req.on('error',()=>fail(createHttpError(400,'BODY_INCOMPLETE')));
+    req.on('end',()=>{
+      if (settled) return;
+      if (length!==undefined && BigInt(length)!==BigInt(total)) { fail(createHttpError(400,'BODY_INCOMPLETE')); return; }
+      let value;
       try {
-        resolve(JSON.parse(raw));
-      } catch (parseErr) {
-        reject(createHttpError(400, 'INVALID_JSON', `Malformed JSON request body: ${parseErr.message}`));
-      }
+        const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks,total));
+        value=JSON.parse(raw);
+      } catch { fail(createHttpError(400,'INVALID_JSON')); return; }
+      if (!boundedJsonObject(value)) { fail(createHttpError(400,'INVALID_BODY')); return; }
+      settled=true;
+      chunks.length=0;
+      resolve(value);
     });
-
-    req.on('error', (err) => reject(err));
   });
 }
 
 function safeDecode(segment) {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    throw createHttpError(400, 'INVALID_PATH_PARAM', `Invalid URL encoding in path segment: ${segment}`);
-  }
+  let value;
+  try { value=decodeURIComponent(segment); } catch { throw createHttpError(400,'INVALID_PATH_PARAM'); }
+  if (!PATH_ID_PATTERN.test(value)) throw createHttpError(400,'INVALID_PATH_PARAM');
+  return value;
 }
 
 function auditStatus(db) {
   const integrity=verifyAuditChain(db);
   const semantic=verifyAuditHistory(db);
-  return {...integrity,valid:integrity.valid && semantic.valid,hash_valid:integrity.valid,semantic_history:semantic,...(!semantic.valid && integrity.valid ? {reason:semantic.reason} : {})};
+  const valid=integrity.valid&&semantic.valid;
+  return {valid,hash_valid:integrity.valid===true,total_events:integrity.total_events,
+    ...(integrity.valid?{head_hash:integrity.head_hash,verified_at:integrity.verified_at}:{broken_at_seq:integrity.broken_at_seq}),
+    semantic_history:semantic.valid?{valid:true,total_incidents:semantic.total_incidents}:{valid:false,broken_at_seq:semantic.broken_at_seq,reason:'Semantic incident replay failed.'},
+    ...(!valid?{reason:integrity.valid?'Semantic incident replay failed.':'Audit hash integrity failed.'}:{})};
+}
+
+function readiness(db) {
+  try {
+    const audit=auditStatus(db);
+    const stationCount=db.prepare('SELECT count(*) n FROM stations WHERE is_simulated=1').get().n;
+    const ready=Boolean(stationCount>0 && audit.total_events>0 && audit.valid);
+    return {ready,audit_chain:audit};
+  } catch {
+    return {ready:false,audit_chain:{valid:false,hash_valid:false,semantic_history:{valid:false},reason:'Simulation database unavailable.'}};
+  }
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return '['+value.map(canonicalJson).join(',')+']';
+  if (value && typeof value==='object') return '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonicalJson(value[key])).join(',')+'}';
+  return JSON.stringify(value);
+}
+
+function encodeReply(reply) {
+  return {statusCode:reply.statusCode,body:JSON.stringify(reply.payload)};
+}
+
+export function createApiMutationStore({now=Date.now}={}) {
+  const entries=new Map();
+  let active=0;
+  let bytes=0;
+  function prune() {
+    const cutoff=now()-MUTATION_TTL_MS;
+    for (const [key,entry] of entries)
+      if (entry.finishedAt!==null && entry.finishedAt<=cutoff) { bytes-=entry.bytes; entries.delete(key); }
+  }
+  async function execute(key, fingerprint, operation) {
+    prune();
+    const digest=key===null?null:createHash('sha256').update(key).digest('hex');
+    if (digest!==null && entries.has(digest)) {
+      const entry=entries.get(digest);
+      if (entry.fingerprint!==fingerprint) throw createHttpError(409,'IDEMPOTENCY_CONFLICT');
+      return {reply:await entry.promise,replayed:true};
+    }
+    if (active>=MUTATION_MAX_INFLIGHT) throw createHttpError(429,'MUTATION_BUSY');
+    if (digest!==null && (entries.size>=MUTATION_MAX_ENTRIES || bytes+MUTATION_MAX_ENTRY_BYTES>MUTATION_TOTAL_BYTES)) throw createHttpError(429,'IDEMPOTENCY_CAPACITY');
+    active++;
+    const run=async()=>{
+      try { return encodeReply(await operation()); }
+      catch(err) { return encodeReply(publicError(err)); }
+    };
+    if (digest===null) {
+      try { return {reply:await run(),replayed:false}; }
+      finally { active--; }
+    }
+    const entry={fingerprint,finishedAt:null,bytes:MUTATION_MAX_ENTRY_BYTES,promise:null};
+    bytes+=entry.bytes;
+    entries.set(digest,entry);
+    entry.promise=Promise.resolve().then(run).then(reply=>{
+      let size=Buffer.byteLength(reply.body,'utf8');
+      if (size>MUTATION_MAX_ENTRY_BYTES) {
+        reply=encodeReply(publicError(createHttpError(503,'IDEMPOTENCY_RESULT_UNAVAILABLE')));
+        size=Buffer.byteLength(reply.body,'utf8');
+      }
+      bytes+=size-entry.bytes;
+      entry.bytes=size;
+      entry.finishedAt=now();
+      return reply;
+    }).finally(()=>{ active--; });
+    return {reply:await entry.promise,replayed:false};
+  }
+  return Object.freeze({execute});
+}
+const fallbackStores=new WeakMap();
+const generationIds=new WeakMap();
+function generationFor(db) {
+  if (!generationIds.has(db)) generationIds.set(db,randomUUID());
+  return generationIds.get(db);
+}
+function storeFor(db,store) {
+  if (store) return store;
+  if (!fallbackStores.has(db)) fallbackStores.set(db,createApiMutationStore());
+  return fallbackStores.get(db);
+}
+
+function keyFor(req) {
+  const key=req.headers['idempotency-key'];
+  if (key===undefined) return null;
+  if (typeof key!=='string' || !KEY_PATTERN.test(key)) throw createHttpError(400,'IDEMPOTENCY_KEY_INVALID');
+  return key;
+}
+
+function queryInt(url,name,fallback,min,max) {
+  const values=url.searchParams.getAll(name);
+  if (!values.length) return fallback;
+  const value=values[0];
+  if (values.length!==1 || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value)<min || Number(value)>max) throw createHttpError(400,'INVALID_QUERY');
+  return Number(value);
+}
+
+function queryToken(url,name,values=null) {
+  const list=url.searchParams.getAll(name);
+  if (!list.length) return undefined;
+  if (list.length!==1 || !PATH_ID_PATTERN.test(list[0]) || (values && !values.includes(list[0]))) throw createHttpError(400,'INVALID_QUERY');
+  return list[0];
+}
+
+const INCIDENT_ACTIONS = Object.freeze({
+  info:submitInfo,checks:executeCheck,escalate:escalateIncident,'assign-tech':assignTechnician,
+  'start-repair':startRepair,'repair-evidence':recordRepairEvidence,verify:runVerification,confirm:confirmClosure,close:closeIncident
+});
+const ok=(data,statusCode=200)=>({statusCode,payload:{ok:true,data}});
+async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore}) {
+  const incMatch=pathname.match(/^\/api\/incidents\/([^/]+)\/([^/]+)$/);
+  const reset=pathname==='/api/demo/reset';
+  if (pathname!=='/api/incidents' && pathname!=='/api/simulate/telemetry' && !reset && !(incMatch&&Object.hasOwn(INCIDENT_ACTIONS,incMatch[2]))) {
+    drainRejected(req); throw createHttpError(404,'ROUTE_NOT_FOUND');
+  }
+  if (reset && !req.headers['transfer-encoding'] && (!req.headers['content-length'] || req.headers['content-length']==='0')) {
+    drainRejected(req); throw createHttpError(409,'RESET_REQUIRES_NEW_GENERATION');
+  }
+  const body=await readJsonBody(req);
+  const key=keyFor(req);
+  const fingerprint=key===null?null:createHash('sha256').update(canonicalJson({method:'POST',pathname,query:[...url.searchParams.entries()].sort(),body,generation:reset?null:generationFor(db)})).digest('hex');
+  const operation=async()=>{
+    if (reset) {
+      if (Object.keys(body).length!==2 || body.actor_role!=='ops' || body.confirmation!=='CREATE_NEW_SIMULATION' || typeof rotateGeneration!=='function') throw createHttpError(409,'RESET_REQUIRES_NEW_GENERATION');
+      return ok(await rotateGeneration());
+    }
+    if (!readiness(db).ready) throw createHttpError(409,'AUDIT_CHAIN_INVALID');
+    if (containsCredentialText(body)) throw createHttpError(400,'SYNTHETIC_DATA_REQUIRED');
+    if (pathname==='/api/simulate/telemetry') {
+      return ok(withTransaction(db,()=>{
+        if (typeof body.station_id==='string') {
+          const station=db.prepare('SELECT is_simulated FROM stations WHERE id=?').get(body.station_id);
+          if (station && station.is_simulated!==1) throw createHttpError(403,'SIMULATION_SCOPE_DENIED');
+        }
+        return simulateTelemetry(db,body);
+      }),201);
+    }
+    if (pathname==='/api/incidents') {
+      if (typeof body.station_id==='string') {
+        const station=db.prepare('SELECT is_simulated FROM stations WHERE id=?').get(body.station_id);
+        if (station && station.is_simulated!==1) throw createHttpError(403,'SIMULATION_SCOPE_DENIED');
+      }
+      const result=await createIncident(db,body);
+      return ok(result,result.duplicate?200:201);
+    }
+    const id=safeDecode(incMatch[1]);
+    const station=db.prepare("SELECT s.is_simulated FROM incidents i JOIN stations s ON s.id=i.station_id WHERE i.id=? OR UPPER(i.code)=UPPER(?) LIMIT 1").get(id,id);
+    if (station && station.is_simulated!==1) throw createHttpError(403,'SIMULATION_SCOPE_DENIED');
+    return ok(await INCIDENT_ACTIONS[incMatch[2]](db,id,body));
+  };
+  try {
+    const {reply,replayed}=await storeFor(db,idempotencyStore).execute(key,fingerprint,operation);
+    if (key!==null) res.setHeader('Idempotency-Replayed',replayed?'true':'false');
+    return sendSerialized(res,reply.statusCode,reply.body);
+  } catch(err) {
+    if (err?.code==='IDEMPOTENCY_CAPACITY') res.setHeader('Retry-After',String(MUTATION_TTL_MS/1000));
+    if (err?.code==='MUTATION_BUSY') res.setHeader('Retry-After','1');
+    throw err;
+  }
 }
 
 function activeEngineName() {
@@ -105,18 +427,26 @@ function activeEngineName() {
   return 'deterministic-fallback';
 }
 
-export async function handleApiRequest(req, res, { db, url }) {
+export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore } = {}) {
   const method = (req.method || 'GET').toUpperCase();
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
+  ensureRequestId(res);
   try {
+    if (method === 'POST') return await handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore});
+    if (method !== 'GET') { drainRejected(req); throw createHttpError(405,'METHOD_NOT_ALLOWED'); }
+    if (pathname === '/api/ready') {
+      const status=readiness(db);
+      if (!status.ready) throw createHttpError(503,'NOT_READY');
+      return sendOk(res,{status:'ready',mode:'simulation',audit_chain:status.audit_chain});
+    }
     // Health & Catalog
     if (method === 'GET' && pathname === '/api/health') {
       return sendOk(res, {
         status: 'ok',
         mode: 'simulation',
         engine: activeEngineName(),
-        audit_chain: auditStatus(db),
+        audit_chain: readiness(db).audit_chain,
       });
     }
 
@@ -157,11 +487,11 @@ export async function handleApiRequest(req, res, { db, url }) {
     const stationAltMatch = pathname.match(/^\/api\/stations\/([^/]+)\/alternatives$/);
     if (method === 'GET' && stationAltMatch) {
       const stationId = safeDecode(stationAltMatch[1]);
-      const minCharged = Number(url.searchParams.get('min_charged_batteries') || 1);
+      const minCharged = queryInt(url,'min_charged_batteries',1,1,20);
       return sendOk(
         res,
         getDriverAlternatives(db, stationId, {
-          minChargedBatteries: Number.isFinite(minCharged) && minCharged >= 1 ? Math.floor(minCharged) : 1,
+          minChargedBatteries: minCharged,
         }),
       );
     }
@@ -172,57 +502,14 @@ export async function handleApiRequest(req, res, { db, url }) {
       return sendOk(res, getStationDetail(db, stationId));
     }
 
-    // Telemetry simulation
-    if (method === 'POST' && pathname === '/api/simulate/telemetry') {
-      const body = await readJsonBody(req);
-      return sendOk(res, simulateTelemetry(db, body), 201);
-    }
-
     // Incidents collection
     if (method === 'GET' && pathname === '/api/incidents') {
       const filters = {
-        state: url.searchParams.get('state') || undefined,
-        station_id: url.searchParams.get('station_id') || undefined,
-        category: url.searchParams.get('category') || undefined,
+        state: queryToken(url,'state',INCIDENT_STATES),
+        station_id: queryToken(url,'station_id'),
+        category: queryToken(url,'category',Object.keys(CATEGORY_LABELS)),
       };
       return sendOk(res, listIncidents(db, filters));
-    }
-
-    if (method === 'POST' && pathname === '/api/incidents') {
-      const body = await readJsonBody(req);
-      const result = await createIncident(db, body);
-      return sendOk(res, result, result.duplicate ? 200 : 201);
-    }
-
-    // Incident actions
-    const incActionMatch = pathname.match(/^\/api\/incidents\/([^/]+)\/([^/]+)$/);
-    if (method === 'POST' && incActionMatch) {
-      const idOrCode = safeDecode(incActionMatch[1]);
-      const action = incActionMatch[2];
-      const body = await readJsonBody(req);
-
-      switch (action) {
-        case 'info':
-          return sendOk(res, await submitInfo(db, idOrCode, body));
-        case 'checks':
-          return sendOk(res, executeCheck(db, idOrCode, body));
-        case 'escalate':
-          return sendOk(res, escalateIncident(db, idOrCode, body));
-        case 'assign-tech':
-          return sendOk(res, assignTechnician(db, idOrCode, body));
-        case 'start-repair':
-          return sendOk(res, startRepair(db, idOrCode, body));
-        case 'repair-evidence':
-          return sendOk(res, recordRepairEvidence(db, idOrCode, body));
-        case 'verify':
-          return sendOk(res, runVerification(db, idOrCode, body));
-        case 'confirm':
-          return sendOk(res, confirmClosure(db, idOrCode, body));
-        case 'close':
-          return sendOk(res, closeIncident(db, idOrCode, body));
-        default:
-          throw createHttpError(404, 'ROUTE_NOT_FOUND', `Unknown incident action: POST ${pathname}`);
-      }
     }
 
     const incMatch = pathname.match(/^\/api\/incidents\/([^/]+)$/);
@@ -233,18 +520,13 @@ export async function handleApiRequest(req, res, { db, url }) {
 
     // Audit trail
     if (method === 'GET' && pathname === '/api/audit') {
-      const incidentId = url.searchParams.get('incident_id') || null;
-      const limit = url.searchParams.get('limit') || 100;
+      const incidentId = queryToken(url,'incident_id') || null;
+      const limit = queryInt(url,'limit',100,1,500);
       return sendOk(res, listAuditEvents(db, { incidentId, limit }));
     }
 
     if (method === 'GET' && pathname === '/api/audit/verify') {
       return sendOk(res, auditStatus(db));
-    }
-
-    // Demo reset
-    if (method === 'POST' && pathname === '/api/demo/reset') {
-      throw createHttpError(409, 'RESET_REQUIRES_NEW_GENERATION', 'In-place reset would erase audit history. Start a new isolated simulation database.');
     }
 
     throw createHttpError(404, 'ROUTE_NOT_FOUND', `API endpoint not found: ${method} ${pathname}`);

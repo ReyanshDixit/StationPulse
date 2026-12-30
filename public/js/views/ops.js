@@ -17,6 +17,7 @@ import {
   toast,
   truncHash,
 } from '../components.js';
+import { routeGuard } from './view-policy.js';
 
 const SYMPTOM_OPTIONS = [
   { id: 'no_current', label: 'No current' },
@@ -29,14 +30,17 @@ const SYMPTOM_OPTIONS = [
   { id: 'network_drop', label: 'Telemetry offline' },
 ];
 
-export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', onCreated }) {
+export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', reporterRole = 'ops', onCreated }) {
+  const actualRole=reporterRole==='partner'?'partner':'ops';
+  if(!stations.length)return;
+  defaultStationId=stations.find(s=>s.id===defaultStationId)?.id||stations[0].id;
   const stationOptions = stations
     .map((s) => `<option value="${escapeHtml(s.id)}"${s.id === defaultStationId ? ' selected' : ''}>${escapeHtml(s.name)} (${escapeHtml(s.id)})</option>`)
     .join('');
 
   const buildBayCheckboxes = (stationId, checked = ['B2']) => {
     const st = stations.find((s) => s.id === stationId) || stations[0];
-    const bays = st?.bays?.length ? st.bays.map((b) => b.bay_code || b.id?.split(':').pop()) : ['B1', 'B2', 'B3', 'B4'];
+    const bays = st?.bays?.length ? st.bays.map((b) => b.bay_code || b.id?.split(':').pop()) : [];
     return bays
       .map((code) => {
         const isOn = checked.includes(code);
@@ -54,9 +58,9 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
     <div id="fault-modal-error"></div>
     <div class="preset-row">
       <span class="preset-row__label">Quick-fill presets:</span>
-      <button type="button" class="btn btn--xs" data-preset="normal">Normal Charger Fault</button>
+      <button type="button" class="btn btn--xs" data-preset="normal">Simulated charger fault</button>
       <button type="button" class="btn btn--xs" data-preset="duplicate">Duplicate of INC-1001</button>
-      <button type="button" class="btn btn--xs btn--danger-outline" data-preset="hazard">Unsafe Burnt Odor Hazard</button>
+      <button type="button" class="btn btn--xs btn--danger-outline" data-preset="hazard">Simulated safety hazard</button>
     </div>
 
     <form id="new-fault-form" class="form-grid">
@@ -85,7 +89,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
 
       <div class="form-field form-field--full">
         <label class="form-label" for="nf-desc">Description</label>
-        <textarea class="textarea" id="nf-desc" name="description" required minlength="5" maxlength="2000" placeholder="Describe observed LEDs, error codes, adjacent bay status, and any unusual heat/odor/damage…"></textarea>
+        <textarea class="textarea" id="nf-desc" name="description" required minlength="5" maxlength="2000" placeholder="Describe the simulated fault observations…"></textarea>
       </div>
 
       <div class="form-field">
@@ -100,17 +104,13 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
 
       <div class="form-field">
         <label class="form-label" for="nf-role">Reporter Role</label>
-        <select class="select" id="nf-role" name="reporter_role">
-          <option value="ops">Operations</option>
-          <option value="partner" selected>Station Partner</option>
-          <option value="technician">Technician</option>
-          <option value="driver">Driver</option>
-        </select>
+        <input class="input" id="nf-role" value="${actualRole==='ops'?'Simulated Operations':'Simulated Partner'}" readonly />
+        <input type="hidden" name="reporter_role" value="${actualRole}" />
       </div>
 
       <div class="form-field form-field--full">
         <label class="form-label" for="nf-reporter">Reporter Name</label>
-        <input class="input" id="nf-reporter" name="reporter_name" type="text" required minlength="2" maxlength="80" value="Rajesh Kumar" />
+        <input class="input" id="nf-reporter" name="reporter_name" type="text" required minlength="2" maxlength="80" value="${actualRole==='ops'?'Simulated Ops':'Simulated partner'}" />
       </div>
 
       <div class="form-field form-field--full">
@@ -127,12 +127,12 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
         </div>
       </div>
 
-      <div class="form-field form-field--full">
+      <div class="form-field form-field--full" ${actualRole==='ops'?'':'style="display:none"'}>
         <label class="checkbox-row">
           <input type="checkbox" id="nf-force-new" name="force_new" />
-          <span><strong>Force new incident</strong> (bypass 2-hour duplicate detection window)</span>
+          <span><strong>Justified separate incident</strong> (override duplicate detection)</span>
         </label>
-        <input class="input" id="nf-force-reason" name="force_reason" type="text" maxlength="300" placeholder="Optional reason for bypassing deduplication…" style="display:none;margin-top:4px;" />
+        <input class="input" id="nf-force-reason" name="force_reason" type="text" maxlength="300" aria-label="Reason for overriding duplicate detection" placeholder="Required justification…" style="display:none;margin-top:4px;" />
       </div>
     </form>
   `;
@@ -163,8 +163,9 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
   });
 
   const setStationAndBays = (stationId, bays) => {
-    form.station_id.value = stationId;
-    baysWrap.innerHTML = buildBayCheckboxes(stationId, bays);
+    const chosen=stations.find(s=>s.id===stationId)||stations[0];
+    form.station_id.value=chosen.id;
+    baysWrap.innerHTML=buildBayCheckboxes(chosen.id,bays);
     wireChipToggles(baysWrap);
   };
 
@@ -185,13 +186,13 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
       const p = btn.getAttribute('data-preset');
       errBox.innerHTML = '';
       if (p === 'normal') {
-        setStationAndBays('STN-NCR-04', ['B3']);
+        setStationAndBays('STN-NCR-04', ['B1']);
         form.category.value = 'CHARGER_FAULT';
         form.severity.value = 'MEDIUM';
-        form.title.value = 'Bay B3 charger blinking amber with no charge current';
-        form.description.value = 'Partner reports Bay B3 front LED blinking amber after swap. Adjacent bays are online and cool. No smoke, burning smell, or visible damage.';
-        form.reporter_role.value = 'partner';
-        form.reporter_name.value = 'Meena Gupta';
+        form.title.value = 'Simulated B1 charger blinking amber with no charge current';
+        form.description.value = 'Synthetic B1 charger fault, amber status recorded. No smoke, burning smell, or visible damage in the fixture.';
+        form.reporter_role.value = actualRole;
+        form.reporter_name.value = actualRole==='ops'?'Simulated Ops':'Simulated partner';
         form.force_new.checked = false;
         forceReason.style.display = 'none';
         setSymptoms(['no_current', 'amber_blink', 'single_bay']);
@@ -201,8 +202,8 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
         form.severity.value = 'MEDIUM';
         form.title.value = 'Bay B2 still not charging pack';
         form.description.value = 'Second report for Sector 18 Hub Bay B2 not drawing charge current. Pack SOC remains stuck and amber LED blinks.';
-        form.reporter_role.value = 'driver';
-        form.reporter_name.value = 'Karan Malhotra';
+        form.reporter_role.value = actualRole;
+        form.reporter_name.value = actualRole==='ops'?'Simulated Ops':'Simulated partner';
         form.force_new.checked = false;
         forceReason.style.display = 'none';
         setSymptoms(['no_current', 'amber_blink']);
@@ -211,9 +212,9 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
         form.category.value = 'THERMAL_ALERT';
         form.severity.value = 'CRITICAL';
         form.title.value = 'Burnt odor and smoke wisps from Bay B2 charger';
-        form.description.value = 'Partner noticed sharp burnt plastic odor and faint smoke near Bay B2 charging dock after a breaker trip. Everyone stepped back 2m immediately.';
-        form.reporter_role.value = 'partner';
-        form.reporter_name.value = 'Rohan Sharma';
+        form.description.value = 'Synthetic hazard reported: burnt odor and smoke in simulated Bay B2 charger fixture.';
+        form.reporter_role.value = actualRole;
+        form.reporter_name.value = actualRole==='ops'?'Simulated Ops':'Simulated partner';
         form.force_new.checked = false;
         forceReason.style.display = 'none';
         setSymptoms(['burnt_odor', 'mains_trip', 'overheat']);
@@ -238,13 +239,14 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', o
       severity: form.severity.value,
       title: form.title.value.trim(),
       description: form.description.value.trim(),
-      reporter_role: form.reporter_role.value,
+      reporter_role: actualRole,
       reporter_name: form.reporter_name.value.trim(),
       symptoms,
     };
-    if (form.force_new.checked) {
-      payload.force_new = true;
-      if (form.force_reason.value.trim()) payload.force_reason = form.force_reason.value.trim();
+    if (actualRole==='ops'&&form.force_new.checked) {
+      const justification=form.force_reason.value.trim();
+      if(justification.length<5){errBox.innerHTML=renderErrorBanner('Provide a justification for a separate incident.','Validation error');return;}
+      payload.force_new=true;payload.force_reason=justification;
     }
 
     const submitBtn = modal.root.querySelector('#nf-submit-btn');
@@ -273,19 +275,25 @@ export async function renderOpsView(container, ctx) {
   container.classList.remove('app-main--narrow');
   container.innerHTML = renderLoading('Loading operations control plane…');
 
+  const guard=routeGuard(ctx);
   let stateFilter = '';
   let auditVerifyResult = null;
   let lastError = null;
 
   async function loadAndRender() {
+    const ticket=guard.next();
+    if(!guard.current(ticket))return;
     try {
       const [dashboard, auditRes] = await Promise.all([
         api.getDashboard(),
         api.getAudit({ limit: 25 }),
       ]);
+      if(!guard.current(ticket))return;
+      auditVerifyResult=null;
       ctx.updateAuditBadge(auditRes.chain_status || dashboard.audit_summary);
       draw(dashboard, auditRes);
     } catch (err) {
+      if(!guard.current(ticket))return;
       container.innerHTML = `
         <div class="section-stack">
           ${renderErrorBanner(err, 'Operations dashboard failed to load')}
@@ -303,7 +311,7 @@ export async function renderOpsView(container, ctx) {
     const incidents = stateFilter ? allIncidents.filter((i) => i.state === stateFilter) : allIncidents;
     const auditEvents = auditRes.events || auditRes.items || auditRes || [];
     const chainStatus = auditVerifyResult || auditRes.chain_status || dashboard.audit_summary || {};
-    const chainValid = chainStatus.valid !== false;
+    const chainValid = chainStatus.valid===true;
 
     const kpiHtml = `
       <div class="kpi-strip" aria-label="Simulated operations KPIs">
@@ -342,7 +350,7 @@ export async function renderOpsView(container, ctx) {
             const locked = Boolean(inc.safety_locked);
             const dupCount = Number(inc.duplicate_count || 0);
             return `
-              <tr class="is-clickable${locked ? ' is-locked' : ''}" data-open-incident="${escapeHtml(inc.id || inc.code)}">
+              <tr class="${locked ? 'is-locked' : ''}">
                 <td>
                   <div class="row-gap">
                     <span class="mono fw-700">${escapeHtml(inc.code)}</span>
@@ -362,7 +370,7 @@ export async function renderOpsView(container, ctx) {
                   <div class="cell-secondary tabular">${escapeHtml(inc.affected_capacity_slots ?? bays.length * 4)} swaps/hr sim</div>
                 </td>
                 <td style="text-align:right;">
-                  <button type="button" class="btn btn--xs" data-open-incident="${escapeHtml(inc.id || inc.code)}">Open</button>
+                  <button type="button" class="btn btn--xs" aria-label="Open incident ${escapeHtml(inc.code)}" data-open-incident="${escapeHtml(inc.id || inc.code)}">Open</button>
                 </td>
               </tr>
             `;
@@ -372,7 +380,7 @@ export async function renderOpsView(container, ctx) {
 
     const stationCards = stations
       .map((st) => {
-        const fresh = st.telemetry_fresh !== false;
+        const fresh = st.telemetry_fresh===true;
         return `
           <div class="station-card">
             <div class="station-card__head">
@@ -426,7 +434,7 @@ export async function renderOpsView(container, ctx) {
           </div>
           <div class="page-actions">
             <button type="button" class="btn" id="ops-refresh-btn">Refresh</button>
-            <button type="button" class="btn btn--primary" id="ops-new-fault-btn">+ New Fault Report</button>
+            <button type="button" class="btn btn--primary" id="ops-new-fault-btn"${chainValid?'':' disabled'}>+ New Fault Report</button>
           </div>
         </div>
 
@@ -473,10 +481,7 @@ export async function renderOpsView(container, ctx) {
                 ${stations.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} — ${escapeHtml(s.name)}</option>`).join('')}
               </select>
               <select class="select" name="bay_id" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Bay for simulated telemetry">
-                <option value="B1">Bay B1</option>
-                <option value="B2">Bay B2</option>
-                <option value="B3">Bay B3</option>
-                <option value="B4">Bay B4</option>
+                ${(stations[0]?.bays||[]).map(b=>`<option value="${escapeHtml(b.bay_code)}">Bay ${escapeHtml(b.bay_code)}</option>`).join('')}
               </select>
               <select class="select" name="preset" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Telemetry preset">
                 <option value="HEALTHY">HEALTHY</option>
@@ -485,7 +490,7 @@ export async function renderOpsView(container, ctx) {
                 <option value="THERMAL_SPIKE">THERMAL_SPIKE</option>
                 <option value="STALE">STALE (old timestamp)</option>
               </select>
-              <button type="submit" class="btn btn--sm">Simulate Telemetry</button>
+              <button type="submit" class="btn btn--sm"${chainValid?'':' disabled'}>Simulate Telemetry</button>
             </form>
           </div>
           <div class="panel-body">
@@ -498,7 +503,7 @@ export async function renderOpsView(container, ctx) {
             <div class="row-gap">
               <h2 class="panel-title">Append-Only Audit Trail</h2>
               <span class="badge ${chainValid ? 'badge--emerald' : 'badge--danger'} badge--mono">
-                ${chainValid ? 'SHA-256 Chain Valid' : 'Chain Broken'} · ${escapeHtml(chainStatus.total_events ?? auditEvents.length)} events
+                ${chainValid ? 'Audit chain and history valid' : 'Audit not verified'} · ${escapeHtml(chainStatus.total_events ?? auditEvents.length)} events
               </span>
             </div>
             <button type="button" class="btn btn--sm" id="ops-verify-audit-btn">Verify Hash Chain</button>
@@ -507,7 +512,7 @@ export async function renderOpsView(container, ctx) {
             auditVerifyResult
               ? `<div style="padding:10px 18px;border-bottom:1px solid var(--border);background:${auditVerifyResult.valid ? 'var(--accent-soft)' : 'var(--danger-soft)'};font-size:12.5px;">
                   <strong>${auditVerifyResult.valid ? 'Verified intact:' : 'Verification failed:'}</strong>
-                  ${auditVerifyResult.valid ? `All ${escapeHtml(auditVerifyResult.total_events)} events match SHA-256 chain. Head: <span class="mono">${escapeHtml(truncHash(auditVerifyResult.head_hash, 18))}</span>` : escapeHtml(auditVerifyResult.reason || 'Hash mismatch')}
+                  ${auditVerifyResult.valid ? `All ${escapeHtml(auditVerifyResult.total_events)} events pass integrity and semantic-history checks. Head: <span class="mono">${escapeHtml(truncHash(auditVerifyResult.head_hash, 18))}</span>` : escapeHtml(auditVerifyResult.reason || 'Hash mismatch')}
                 </div>`
               : ''
           }
@@ -544,9 +549,7 @@ export async function renderOpsView(container, ctx) {
         stations,
         onCreated: (res) => {
           loadAndRender();
-          if (res?.incident && !res.duplicate) {
-            ctx.openIncident(res.incident.id || res.incident.code);
-          }
+          if (res?.incident) ctx.openIncident(res.incident.id || res.incident.code);
         },
       });
     });
@@ -564,11 +567,18 @@ export async function renderOpsView(container, ctx) {
       });
     });
 
-    container.querySelector('#ops-sim-tel-form')?.addEventListener('submit', async (e) => {
+    const telemetryForm=container.querySelector('#ops-sim-tel-form');
+    telemetryForm?.querySelector('[name="station_id"]')?.addEventListener('change',event=>{
+      const station=stations.find(s=>s.id===event.target.value);
+      telemetryForm.querySelector('[name="bay_id"]').innerHTML=(station?.bays||[]).map(b=>`<option value="${escapeHtml(b.bay_code)}">Bay ${escapeHtml(b.bay_code)}</option>`).join('');
+    });
+    telemetryForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       lastError = null;
       const fd = new FormData(e.target);
       const preset = fd.get('preset');
+      const submit=e.target.querySelector('button[type="submit"]');
+      if(submit.disabled)return;submit.disabled=true;
       const payload = {
         station_id: fd.get('station_id'),
         bay_id: fd.get('bay_id'),
@@ -581,8 +591,8 @@ export async function renderOpsView(container, ctx) {
         await loadAndRender();
       } catch (err) {
         lastError = err;
-        draw(dashboard, auditRes);
-      }
+        await loadAndRender();
+      } finally { submit.disabled=false; }
     });
 
     container.querySelector('#ops-verify-audit-btn')?.addEventListener('click', async () => {

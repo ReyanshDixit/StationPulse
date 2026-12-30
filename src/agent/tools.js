@@ -4,6 +4,7 @@
  */
 
 import { CONFIG } from '../config.js';
+import { driverEligibility } from '../services/driver-eligibility.js';
 import { createHash } from 'node:crypto';
 import recoveryContract from '../../docs/recovery-contract.json' with { type: 'json' };
 import { SCHEMAS, validateSchema } from '../shared/schemas.js';
@@ -298,17 +299,13 @@ function findDriverAlternativesHandler(db, input) {
     const batteries = selectBatteries.all(st.id);
     const bays = selectBays.all(st.id);
 
-    const readyBatteriesCount = batteries.filter(
-      (b) => b.status === 'READY' && Number.isFinite(b.soc_pct) && b.soc_pct >= 80 && (!b.bay_code || bays.some((bay) => bay.bay_code === b.bay_code && bay.status === 'AVAILABLE'))
-    ).length;
-    const availableBays = bays.filter((b) => b.status === 'AVAILABLE');
-    const availableBaysCount = availableBays.length;
+    const eligibility = driverEligibility(db, st, bays, batteries, nowMs);
+    const meetsRequirement = eligibility.eligible_ready_count >= min_charged_batteries && eligibility.eligible_bay_count > 0;
+    const recommended = fresh && meetsRequirement;
+    const readyBatteriesCount = recommended ? eligibility.eligible_ready_count : eligibility.ready_count;
+    const availableBaysCount = recommended ? eligibility.eligible_bay_count : eligibility.available_count;
     const distanceKm = round2(haversineKm(origin.lat, origin.lng, st.lat, st.lng));
     const etaMinutes = Math.max(2, Math.round(distanceKm * 3.5 + 1));
-    const meetsRequirement =
-      readyBatteriesCount >= min_charged_batteries &&
-      availableBaysCount > 0 &&
-      st.status !== 'OFFLINE' && !detectHazards({telemetry}).safetyLock;
 
     return {
       station_id: st.id,
@@ -327,7 +324,7 @@ function findDriverAlternativesHandler(db, input) {
         ? `Telemetry stale (${age_minutes ?? 'unknown'} min old) — availability not guaranteed.`
         : null,
       meets_requirement: meetsRequirement,
-      recommended: fresh && meetsRequirement,
+      recommended,
     };
   });
 

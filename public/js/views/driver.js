@@ -1,199 +1,68 @@
 import { api } from '../api.js';
-import {
-  escapeHtml,
-  freshnessBadge,
-  renderErrorBanner,
-  renderLoading,
-  stationStatusBadge,
-  toast,
-} from '../components.js';
+import { escapeHtml, freshnessBadge, renderErrorBanner, renderLoading, stationStatusBadge } from '../components.js';
+import { routeGuard,splitAlternatives,simulated } from './view-policy.js';
 
-export async function renderDriverView(container, ctx) {
+const metric=(value,unit,digits=0)=>Number.isFinite(value)?`${value.toFixed(digits)} ${unit}`:'—';
+
+export async function renderDriverView(container,ctx) {
   container.classList.add('app-main--narrow');
-  container.innerHTML = renderLoading('Finding nearby stations with fresh charged packs…');
-
-  let originId = ctx.selectedDriverStationId || 'STN-NCR-02';
+  container.innerHTML=renderLoading('Loading simulated nearby stations…');
+  const guard=routeGuard(ctx);
+  let originId=ctx.selectedDriverStationId||'STN-NCR-02';
 
   async function loadAndRender() {
+    const ticket=guard.next();
+    if(!guard.current(ticket))return;
     try {
-      const [stations, altRes] = await Promise.all([
-        api.getStations(),
-        api.getAlternatives(originId),
-      ]);
-      const origin = stations.find((s) => s.id === originId) || stations[0];
-      if (origin) {
-        originId = origin.id;
-        ctx.selectedDriverStationId = origin.id;
-      }
-      const alternatives = Array.isArray(altRes) ? altRes : altRes?.fresh_alternatives || altRes?.alternatives || [];
-      const staleStations = Array.isArray(altRes) ? [] : altRes?.stale_stations || [];
-      draw({ stations, origin, alternatives, staleStations });
-    } catch (err) {
-      container.innerHTML = renderErrorBanner(err, 'Unable to load nearby swap stations');
+      const stations=await api.getStations();
+      if(!guard.current(ticket))return;
+      const origin=stations.find(s=>s.id===originId&&simulated(s.is_simulated))||stations.find(s=>simulated(s.is_simulated));
+      if(!origin){container.innerHTML='<div class="panel"><div class="empty-state">No simulated stations are available.</div></div>';return;}
+      originId=origin.id;
+      ctx.selectedDriverStationId=originId;
+      const alternatives=await api.getAlternatives(originId);
+      if(!guard.current(ticket))return;
+      if(alternatives.origin_station_id!==originId)throw new Error('Station selection changed; refresh to try again.');
+      draw(stations.filter(s=>simulated(s.is_simulated)),origin,alternatives);
+    }catch(err){
+      if(!guard.current(ticket))return;
+      container.innerHTML=`${renderErrorBanner(err,'Unable to load simulated swap stations')}<button type="button" class="btn" id="driver-retry">Retry</button>`;
+      container.querySelector('#driver-retry')?.addEventListener('click',loadAndRender);
     }
   }
 
-  function draw({ stations, origin, alternatives, staleStations = [] }) {
-    const bays = origin?.bays || [];
-    const unavailableBays = bays.filter((b) => ['UNAVAILABLE', 'LOCKED_SAFETY', 'DEGRADED'].includes(b.status));
-    const hasSafetyLock = bays.some((b) => b.status === 'LOCKED_SAFETY');
-    const originIsAffected = unavailableBays.length > 0 || origin?.status !== 'ONLINE';
+  function draw(stations,origin,result) {
+    const {fresh,other}=splitAlternatives(result,origin.id);
+    const affected=(origin.bays||[]).filter(b=>b.status!=='AVAILABLE');
+    const locked=affected.some(b=>b.status==='LOCKED_SAFETY');
+    const originFresh=origin.telemetry_fresh===true&&result.origin_telemetry_fresh===true;
+    const statusTitle=locked?'Safety restriction recorded':affected.length?'Reduced simulated capacity':originFresh?'Simulated snapshot available':'Availability unverified';
+    const originMessage=affected.length?`Affected bays: ${affected.map(b=>b.bay_code).join(', ')}.`:'No unavailable bays are recorded in the current snapshot.';
 
-    const bannerTone = hasSafetyLock ? 'banner--danger' : originIsAffected ? 'banner--amber' : 'banner--emerald';
-    const bannerTitle = hasSafetyLock
-      ? `${origin.name} is temporarily limited for safety`
-      : originIsAffected
-        ? `${origin.name} has reduced bay availability`
-        : `${origin.name} is operating normally`;
-    const bannerMsg = hasSafetyLock
-      ? `Bays ${unavailableBays.map((b) => b.bay_code).join(', ')} are offline for a safety check. Please use a nearby station below with fresh battery data.`
-      : originIsAffected
-        ? `Bay${unavailableBays.length > 1 ? 's' : ''} ${unavailableBays.map((b) => b.bay_code).join(', ')} ${unavailableBays.length > 1 ? 'are' : 'is'} temporarily out of service. Wait times may be longer here.`
-        : `All ${bays.length} swap bays appear available right now (${origin?.ready_batteries_count ?? 0} charged packs ready).`;
-
-    const renderCard = (alt, idx, isStaleSection = false) => {
-      const stId = alt.station_id || alt.id;
-      const name = alt.name || alt.station_name || stId;
-      const area = alt.area || '';
-      const distKm = alt.distance_km ?? alt.distanceKm;
-      const etaMin = alt.eta_minutes ?? alt.eta_min ?? alt.eta;
-      const ready = alt.ready_batteries_count ?? alt.ready_packs ?? alt.available_packs ?? 0;
-      const isFresh = alt.telemetry_fresh !== false && alt.is_fresh !== false;
-      const ageMin = alt.telemetry_age_minutes ?? alt.age_minutes;
-      const status = alt.status || 'ONLINE';
-      const isTop = !isStaleSection && idx === 0 && isFresh && status === 'ONLINE';
-      const reason =
-        alt.reason ||
-        alt.why ||
-        (isFresh
-          ? `${ready} fully charged packs verified fresh with reliable swap bays.`
-          : 'Station data has not updated recently — confirm availability on arrival.');
-
-      return `
-        <article class="alt-card${isTop ? ' alt-card--recommended' : !isFresh || isStaleSection ? ' alt-card--stale' : ''}">
-          <div class="alt-card__top">
-            <div>
-              <div class="row-gap">
-                <span class="fw-700" style="font-size:16px;">${escapeHtml(name)}</span>
-                ${isTop ? '<span class="badge badge--emerald">Best Match</span>' : ''}
-              </div>
-              <div class="text-xs muted" style="margin-top:2px;">${escapeHtml(area)}${area ? ' · ' : ''}<span class="mono">${escapeHtml(stId)}</span></div>
-            </div>
-            <div class="row-gap">
-              ${stationStatusBadge(status)}
-            </div>
-          </div>
-
-          <div class="alt-stats">
-            <div>
-              <div class="alt-stat__label">Distance</div>
-              <div class="alt-stat__val">${distKm !== undefined && distKm !== null ? `${escapeHtml(Number(distKm).toFixed(1))} km` : '—'}</div>
-            </div>
-            <div>
-              <div class="alt-stat__label">ETA</div>
-              <div class="alt-stat__val">${etaMin !== undefined && etaMin !== null ? `${escapeHtml(Math.round(Number(etaMin)))} min` : '—'}</div>
-            </div>
-            <div>
-              <div class="alt-stat__label">Ready Packs</div>
-              <div class="alt-stat__val" style="color:${ready >= 4 ? 'var(--accent)' : 'var(--caution)'};">${escapeHtml(ready)}</div>
-            </div>
-          </div>
-
-          <div class="row-between">
-            ${freshnessBadge(isFresh, ageMin, isFresh ? 'FRESH DATA' : 'STALE — DO NOT RELY BLINDLY')}
-            <span class="text-xs muted">SOC ≥ 80%</span>
-          </div>
-
-          <div class="text-sm secondary">
-            <strong>Why this station:</strong> ${escapeHtml(reason)}
-          </div>
-
-          <div class="row-between">
-            <span class="text-xs muted">Simulated reservation only</span>
-            <button
-              type="button"
-              class="btn ${isTop ? 'btn--primary' : ''} btn--sm"
-              data-reserve-station="${escapeHtml(name)}"
-              data-reserve-fresh="${isFresh ? '1' : '0'}"
-            >
-              ${isFresh ? 'Reserve Swap Slot' : 'Reserve (Verify on Arrival)'}
-            </button>
-          </div>
-        </article>
-      `;
-    };
-
-    const altCardsHtml = alternatives.length
-      ? alternatives.map((alt, idx) => renderCard(alt, idx, false)).join('')
-      : `<div class="panel"><div class="empty-state">No fresh alternative stations currently meet ready-pack criteria.</div></div>`;
-
-    const staleCardsHtml = staleStations.length
-      ? `
-        <div>
-          <h2 class="subhead" style="margin-bottom:10px;color:var(--caution);">Excluded / Stale Data Stations (${staleStations.length})</h2>
-          <div class="section-stack" style="gap:12px;">${staleStations.map((alt, idx) => renderCard(alt, idx, true)).join('')}</div>
-        </div>
-      `
-      : '';
-
-    container.innerHTML = `
-      <div class="section-stack">
-        <div class="page-header" style="margin-bottom:4px;">
-          <div>
-            <h1 class="page-title">Find a Ready Swap Station</h1>
-            <p class="page-subtitle">Live simulated rerouting based on charged pack count and fresh station telemetry.</p>
-          </div>
-        </div>
-
-        <section class="panel">
-          <div class="panel-body stack-sm">
-            <label class="form-label" for="driver-origin-select">Your Current / Target Station</label>
-            <select class="select" id="driver-origin-select">
-              ${stations
-                .map(
-                  (s) =>
-                    `<option value="${escapeHtml(s.id)}"${s.id === originId ? ' selected' : ''}>${escapeHtml(s.name)} — ${escapeHtml(s.area || s.id)} (${escapeHtml(s.status)})</option>`
-                )
-                .join('')}
-            </select>
-          </div>
-        </section>
-
-        <div class="banner ${bannerTone}" role="status">
-          <div class="banner__content">
-            <div class="banner__title">${escapeHtml(bannerTitle)}</div>
-            <div>${escapeHtml(bannerMsg)}</div>
-          </div>
-        </div>
-
-        <div>
-          <h2 class="subhead" style="margin-bottom:10px;">Fresh Simulated Alternatives (${alternatives.length})</h2>
-          <div class="section-stack" style="gap:12px;">${altCardsHtml}</div>
-        </div>
-
-        ${staleCardsHtml}
+    const card=(alt,top=false,eligible=false)=>`<article class="alt-card${top?' alt-card--recommended':eligible?'':' alt-card--stale'}">
+      <div class="alt-card__top">
+        <div><div class="row-gap"><strong>${escapeHtml(alt.name||alt.station_id)}</strong>${top?'<span class="badge badge--emerald">Top simulated match</span>':''}</div><div class="text-xs muted">${escapeHtml(alt.area||alt.station_id)}</div></div>
+        ${stationStatusBadge(alt.status||'UNKNOWN')}
       </div>
-    `;
+      <div class="alt-stats">
+        <div><div class="alt-stat__label">Distance estimate</div><div class="alt-stat__val">${metric(alt.distance_km,'km',1)}</div></div>
+        <div><div class="alt-stat__label">ETA estimate</div><div class="alt-stat__val">${metric(alt.eta_minutes,'min')}</div></div>
+        <div><div class="alt-stat__label">Ready packs</div><div class="alt-stat__val">${escapeHtml(alt.ready_batteries_count??'—')}</div></div>
+      </div>
+      <div class="row-between">${freshnessBadge(alt.telemetry_fresh===true,alt.telemetry_age_minutes)}<span class="text-xs muted">${escapeHtml(alt.available_bays_count??'—')} eligible bays</span></div>
+      <p class="text-sm secondary">${escapeHtml(alt.reason||(eligible?'Simulated inventory and telemetry met the criteria.':'Excluded from recommendation; availability not established.'))}</p>
+      <p class="text-xs muted">${eligible?'Estimate only. No real route, reservation or pack allocation.':'Not recommended. No availability guarantee.'}</p>
+    </article>`;
 
-    container.querySelector('#driver-origin-select')?.addEventListener('change', (e) => {
-      originId = e.target.value;
-      ctx.selectedDriverStationId = originId;
-      loadAndRender();
-    });
-
-    container.querySelectorAll('[data-reserve-station]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const name = btn.getAttribute('data-reserve-station');
-        const fresh = btn.getAttribute('data-reserve-fresh') === '1';
-        toast(
-          fresh
-            ? `Simulated hold confirmed at ${name} for 15 minutes (no real battery reserved).`
-            : `Simulated hold noted at ${name} — warning: station telemetry is stale, verify on arrival.`,
-          { type: fresh ? 'success' : 'warn', durationMs: 5500 }
-        );
-      });
-    });
+    container.innerHTML=`<div class="section-stack">
+      <div class="page-header"><div><h1 class="page-title">Nearby Swap Stations</h1><p class="page-subtitle">Compare simulated available bays and ready packs. No live routing or reservations.</p></div><button type="button" class="btn" id="driver-refresh">Refresh</button></div>
+      <section class="panel"><div class="panel-body stack-sm"><label class="form-label" for="driver-origin-select">Origin station</label><select class="select" id="driver-origin-select">${stations.map(s=>`<option value="${escapeHtml(s.id)}"${s.id===originId?' selected':''}>${escapeHtml(s.name)} — ${escapeHtml(s.area||s.id)}</option>`).join('')}</select></div></section>
+      <div class="banner ${locked?'banner--danger':affected.length||!originFresh?'banner--amber':'banner--emerald'}" role="status"><div class="banner__content"><div class="banner__title">${escapeHtml(origin.name)}: ${escapeHtml(statusTitle)}</div><div>${escapeHtml(originMessage)} ${originFresh?'Snapshot is fresh.':'Telemetry is stale or missing; do not rely on this snapshot.'}</div></div></div>
+      <section><h2 class="subhead">Recommended simulated alternatives (${fresh.length})</h2><div class="section-stack">${fresh.length?fresh.map((entry,i)=>card(entry,i===0,true)).join(''):'<div class="panel"><div class="empty-state">No eligible fresh alternatives currently meet the simulated criteria.</div></div>'}</div></section>
+      ${other.length?`<section><h2 class="subhead">Excluded stations (${other.length})</h2><div class="section-stack">${other.map(entry=>card(entry)).join('')}</div></section>`:''}
+    </div>`;
+    container.querySelector('#driver-origin-select')?.addEventListener('change',event=>{originId=event.target.value;ctx.selectedDriverStationId=originId;loadAndRender();});
+    container.querySelector('#driver-refresh')?.addEventListener('click',loadAndRender);
   }
-
   await loadAndRender();
 }

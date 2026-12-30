@@ -1,681 +1,141 @@
 import { api } from '../api.js';
-import {
-  CATEGORY_LABELS,
-  FLOW_STATES,
-  STATE_LABELS,
-  escapeHtml,
-  formatDateTime,
-  formatRelativeTime,
-  freshnessBadge,
-  getAffectedBays,
-  getLikelyCauses,
-  getMissingQuestions,
-  getSafetyFlags,
-  renderErrorBanner,
-  renderLoading,
-  safeJsonParse,
-  severityBadge,
-  stateBadge,
-  toast,
-  truncHash,
-} from '../components.js';
+import { CATEGORY_LABELS,STATE_LABELS,escapeHtml,formatDateTime,formatRelativeTime,freshnessBadge,getAffectedBays,getLikelyCauses,getSafetyFlags,renderErrorBanner,renderLoading,severityBadge,stateBadge,toast,truncHash } from '../components.js';
+import { deriveViewPolicy,routeGuard,setFormBusy } from './view-policy.js';
 
-const GATE_PREDICATES = [
-  { key: 'verification_present', label: 'Verification Check Present' },
-  { key: 'verification_passed', label: 'Verification Result Passed' },
-  { key: 'verification_fresh', label: 'Verification Fresh (≤15 min)' },
-  { key: 'verification_newer_than_repair', label: 'Check Newer Than Repair Log' },
-  { key: 'no_safety_lock', label: 'No Active Safety Lock' },
-  { key: 'state_ready_to_close', label: 'State Is VERIFIED' },
-  { key: 'human_confirmation_approved', label: 'Human Confirmation Approved' },
+const PREDICATES=[
+  ['verification_present','Verification recorded'],['verification_passed','Technical verification passed'],['verification_fresh','Verification fresh'],
+  ['verification_newer_than_repair','Verification follows repair evidence'],['no_safety_lock','Safety lock release conditions met'],
+  ['state_ready_to_close','Incident is VERIFIED'],['human_confirmation_approved','Human confirmation matches current check'],
 ];
+const roleNames={ops:'Operations',partner:'Partner',tech:'Technician',driver:'Driver'};
+const measurement=(value,unit)=>Number.isFinite(value)?`${value.toFixed(1)} ${unit}`:'—';
+const gateBadge=ok=>`<span class="badge ${ok?'badge--emerald':'badge--danger'}">${ok?'PASS':'BLOCK'}</span>`;
 
-export async function renderIncidentDetailView(container, incidentId, ctx) {
+export async function renderIncidentDetailView(container,incidentId,ctx) {
   container.classList.remove('app-main--narrow');
-  container.innerHTML = renderLoading(`Loading incident ${incidentId}…`);
-
-  let inlineError = null;
-  let inlineErrorTitle = 'Action Rejected';
+  container.innerHTML=renderLoading('Loading incident…');
+  const guard=routeGuard(ctx);
+  const role=Object.hasOwn(roleNames,ctx.lastRole)?ctx.lastRole:'ops';
+  let error=null,busy=false;
 
   async function loadAndRender() {
-    try {
-      const [bundle, catalog] = await Promise.all([
-        api.getIncident(incidentId),
-        api.getCatalog(),
-      ]);
-      ctx.refreshAuditBadge();
-      draw(bundle, catalog);
-    } catch (err) {
-      container.innerHTML = `
-        <div class="section-stack">
-          <div><button type="button" class="btn btn--sm" id="det-back-err">← Back to Operations</button></div>
-          ${renderErrorBanner(err, 'Failed to load incident')}
-        </div>
-      `;
-      container.querySelector('#det-back-err')?.addEventListener('click', () => ctx.navigateRole('ops'));
+    const ticket=guard.next();
+    if(!guard.current(ticket))return;
+    try{
+      const bundle=await api.getIncident(incidentId);
+      if(!guard.current(ticket))return;
+      ctx.refreshAuditBadge?.();
+      draw(bundle);
+    }catch(err){
+      if(!guard.current(ticket))return;
+      container.innerHTML=`<div class="section-stack"><button type="button" class="btn" id="det-back-err">Back to ${roleNames[role]}</button>${renderErrorBanner(err,'Incident could not be loaded')}<button type="button" class="btn" id="det-retry-btn">Retry</button></div>`;
+      container.querySelector('#det-back-err')?.addEventListener('click',()=>ctx.navigateRole(role));
+      container.querySelector('#det-retry-btn')?.addEventListener('click',loadAndRender);
     }
   }
 
-  function draw(bundle, catalog) {
-    const inc = bundle.incident || {};
-    const station = bundle.station || {};
-    const bays = getAffectedBays(inc);
-    const flags = getSafetyFlags(inc);
-    const causes = getLikelyCauses(inc);
-    const missingQs = getMissingQuestions(inc);
-    const evidence = bundle.evidence || [];
-    const checkExecs = bundle.check_executions || [];
-    const approvedChecks = bundle.approved_checks || catalog?.approved_checks || [];
-    const verChecks = bundle.verification_checks || [];
-    const confirmations = bundle.human_confirmations || [];
-    const agentRuns = bundle.agent_runs || [];
-    const toolInvocations = bundle.tool_invocations || [];
-    const auditEvents = bundle.audit_events || [];
-    const allowedTransitions = bundle.allowed_transitions || catalog?.allowed_transitions?.[inc.state] || [];
-    const closureGate = bundle.closure_gate || { allowed: false, reasons: [], checks: {} };
-    const gateChecks = closureGate.checks || {};
-    const isClosed = inc.state === 'CLOSED';
-    const engine = agentRuns[0]?.engine || 'deterministic-fallback';
+  function draw(bundle) {
+    const inc=bundle.incident;
+    const policy=deriveViewPolicy(bundle,role);
+    const closure=bundle.closure_gate||{};
+    const verification=bundle.verification_gate||{};
+    const latest=bundle.verification_checks?.[0]||null;
+    const confirmation=closure.latest_confirmation||null;
+    const flags=getSafetyFlags(inc);
+    const allowed=bundle.allowed_transitions||[];
+    const causes=getLikelyCauses(inc);
+    const runs=bundle.agent_runs||[];
+    const tools=bundle.tool_invocations||[];
+    const audit=bundle.audit_events||[];
+    const handoff=policy.handoff;
+    const isOps=role==='ops';
+    const closed=inc.state==='CLOSED';
+    const associated=(bundle.evidence||[]).map(row=>({timestamp:row.created_at,kind:row.type,actor:`${row.actor_name} (${row.actor_role})`,body:row.summary}));
+    const recorded=(bundle.check_executions||[]).map(row=>({timestamp:row.observed_at,kind:`CHECK ${row.outcome}`,actor:row.actor_role,body:`${row.check_id}: ${row.outcome}`}));
+    const timeline=[...associated,...recorded].sort((a,b)=>Date.parse(b.timestamp)-Date.parse(a.timestamp));
 
-    // FSM Progress Strip
-    const currIdx = FLOW_STATES.indexOf(inc.state);
-    const fsmNodes = FLOW_STATES.map((st, idx) => {
-      const isCurrent = inc.state === st;
-      const isAllowed = allowedTransitions.includes(st);
-      const isDone = currIdx >= 0 && idx < currIdx && !isCurrent;
-      const cls = isCurrent
-        ? `fsm-node is-current${st === 'ESCALATED' ? ' is-danger' : ''}`
-        : isAllowed
-          ? 'fsm-node is-allowed'
-          : isDone
-            ? 'fsm-node is-done'
-            : 'fsm-node';
-      return `<span class="${cls}" title="${isAllowed ? 'Allowed next transition' : isCurrent ? 'Current state' : ''}">${escapeHtml(STATE_LABELS[st] || st)}</span>`;
-    }).join('<span class="fsm-arrow" aria-hidden="true">→</span>');
+    const verificationBlock=latest?`<div class="metric-box stack-sm"><strong>Latest recorded check · ${escapeHtml(latest.id)}</strong><div class="row-gap">${gateBadge(verification.allowed===true)}<span>${escapeHtml(latest.result)}</span>${freshnessBadge(verification.is_fresh===true,null)}</div>
+      <div class="text-sm">Bays: ${escapeHtml((latest.bay_ids||[]).join(', '))} · ${measurement(latest.voltage_v,'V')} / ${measurement(latest.current_a,'A')} / ${measurement(latest.temp_c,'°C')}</div><div class="text-xs muted">Observed ${escapeHtml(formatDateTime(latest.observed_at))} · Expires ${escapeHtml(formatDateTime(latest.expires_at))}</div></div>`:'<p class="text-sm muted">No verification record yet.</p>';
 
-    // Likely causes
-    const causesHtml = causes.length
-      ? causes
-          .map((c) => {
-            const pct = Math.round(Number(c.confidence || 0) * 100);
-            return `
-              <div class="cause-item">
-                <div class="cause-item__head">
-                  <span class="cause-item__name">${escapeHtml(c.cause)}</span>
-                  <span class="cause-item__pct">${pct}%</span>
-                </div>
-                <div class="progress-track"><div class="progress-fill" style="width:${Math.max(4, Math.min(100, pct))}%;"></div></div>
-                ${c.evidence ? `<div class="cause-item__ev">${escapeHtml(c.evidence)}</div>` : ''}
-              </div>
-            `;
-          })
-          .join('')
-      : '<div class="text-sm muted">No ranked causes recorded yet.</div>';
+    const gateBlock=`<section class="panel ${closed||closure.allowed===true?'':'panel--danger'}"><div class="panel-header"><h2 class="panel-title">Closure gate</h2><span class="badge ${closed||closure.allowed===true?'badge--emerald':'badge--danger'}">${closed?'Closed':closure.allowed===true?'Eligible':'Blocked'}</span></div><div class="panel-body stack-md">
+      ${closed?'<p class="text-sm">Incident is terminal. No further restoration or mutation is permitted.</p>':`<div class="gate-list">${PREDICATES.map(([key,label])=>`<div class="gate-row ${closure.checks?.[key]===true?'gate-row--pass':'gate-row--fail'}"><span class="gate-row__label">${escapeHtml(label)}</span>${gateBadge(closure.checks?.[key]===true)}</div>`).join('')}</div>`}
+      ${!(closed||closure.allowed===true)?`<div class="banner banner--amber"><div class="banner__content">${(closure.reasons||[]).length?`<ul class="banner__list">${closure.reasons.map(r=>`<li>${escapeHtml(r)}</li>`).join('')}</ul>`:'Closure eligibility has not been established.'}</div></div>`:''}
+      ${verificationBlock}
+      ${isOps&&!closed?`<button type="button" class="btn btn--primary" id="det-attempt-close-btn"${policy.canClose?'':' disabled'}>Close &amp; restore simulated bays</button><p class="text-xs muted">${policy.canClose?'The server rechecks all gates atomically before restoration.':'Closure remains disabled until all gates permit the current check.'}</p>`:!closed?'<p class="text-xs muted">Operations performs final simulated closure after the recorded human review.</p>':''}
+      </div></section>`;
 
-    // Tool invocation expandable log
-    const toolLogHtml = toolInvocations.length
-      ? toolInvocations
-          .map((ti) => {
-            const inputObj = ti.input || safeJsonParse(ti.input_json, {});
-            const outputObj = ti.output || safeJsonParse(ti.output_json, {});
-            const ok = ti.validation_ok !== 0 && ti.validation_ok !== false;
-            return `
-              <details class="log-item">
-                <summary>
-                  <span class="row-gap">
-                    <span class="badge ${ok ? 'badge--emerald' : 'badge--danger'} badge--mono">${ok ? 'VALID' : 'REJECTED'}</span>
-                    <span class="mono fw-600">${escapeHtml(ti.tool_name)}</span>
-                  </span>
-                  <span class="text-xs muted mono">${escapeHtml(ti.duration_ms ?? 0)}ms · ${escapeHtml(formatRelativeTime(ti.created_at))}</span>
-                </summary>
-                <pre class="log-pre">${escapeHtml(JSON.stringify({ input: inputObj, output: outputObj, ...(ti.error_message ? { error: ti.error_message } : {}) }, null, 2))}</pre>
-              </details>
-            `;
-          })
-          .join('')
-      : '<div class="text-xs muted">No bounded tool invocations logged for this incident.</div>';
+    const humanReview=policy.canReview?`<section class="panel"><div class="panel-header"><h2 class="panel-title">Human review</h2></div><div class="panel-body stack-sm"><p class="text-sm secondary">Review this exact recorded check: <strong class="mono">${escapeHtml(policy.exactId)}</strong>.</p>
+      ${confirmation?`<p class="text-xs muted">Latest sign-off: ${escapeHtml(confirmation.decision)} · ${escapeHtml(confirmation.role)} · Check ${escapeHtml(confirmation.verification_check_id)}</p>`:''}
+      <form id="det-confirm-form" class="stack-sm"><label class="form-label">Simulated reviewer name<input class="input" name="confirmed_by" required minlength="2" maxlength="80" value="${escapeHtml(role==='tech'?handoff.assigned_tech_name:role==='ops'?'Simulated Ops':'Simulated partner')}"${role==='tech'?' readonly':''} /></label><label class="form-label">Review note (optional)<input class="input" name="note" maxlength="800" /></label>
+      <label class="checkbox-row"><input type="checkbox" name="attestation" /> <span>I reviewed the displayed simulated verification and agree to the restoration evidence.</span></label>
+      <div class="btn-group"><button type="submit" name="decision" value="APPROVE" class="btn btn--primary btn--sm" disabled>Approve</button><button type="button" name="decision" value="REJECT" class="btn btn--danger-outline btn--sm">Reject and return to repair</button></div>
+      ${!policy.canApprove?'<p class="text-xs muted">Approval blocked: the current verification is invalid, stale or not gate-authorized.</p>':''}
+      </form></div></section>`:'';
 
-    // Agent run summaries
-    const agentRunsHtml = agentRuns.length
-      ? `<div class="stack-sm" style="gap:6px;">
-          ${agentRuns
-            .map(
-              (r) => `
-              <div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-subtle);font-size:12.5px;">
-                <div class="row-between" style="margin-bottom:3px;">
-                  <span class="row-gap">
-                    <span class="badge badge--info badge--mono">${escapeHtml(r.stream)}</span>
-                    <span class="badge badge--neutral badge--mono">${escapeHtml(r.engine || 'deterministic-fallback')}</span>
-                  </span>
-                  <span class="text-xs muted mono">${r.confidence !== null && r.confidence !== undefined ? `${Math.round(Number(r.confidence) * 100)}% conf · ` : ''}${escapeHtml(formatRelativeTime(r.created_at))}</span>
-                </div>
-                <div>${escapeHtml(r.summary)}</div>
-              </div>
-            `
-            )
-            .join('')}
-        </div>`
-      : '';
+    const actions=`${policy.canAssign?`<form id="det-assign-form" class="stack-sm"><h3 class="subhead">Assign simulated technician</h3><label class="form-label">Technician name<input class="input" name="technician_name" required minlength="2" maxlength="80" placeholder="Simulated technician" /></label><label class="form-label">Simulated ETA (minutes)<input class="input" name="eta_minutes" type="number" min="5" max="240" value="20" required /></label><button type="submit" class="btn btn--primary btn--sm">Approve draft and assign</button></form>`:''}
+      ${policy.canStartRepair?'<button type="button" class="btn btn--primary" id="det-start-repair-btn">Record simulated repair start</button>':''}
+      ${policy.canRepair?`<form id="det-repair-form" class="stack-sm"><h3 class="subhead">Simulated repair evidence</h3><label class="form-label">Evidence summary<textarea class="textarea" name="summary" required minlength="5" maxlength="1500"></textarea></label><label class="checkbox-row"><input type="checkbox" name="ready_for_verification" /> <span>Record completion for all affected bays</span></label><button type="submit" class="btn btn--sm">Save evidence</button></form>`:''}
+      ${policy.canVerify?`<form id="det-verify-form" class="stack-sm"><h3 class="subhead">Simulated verification</h3><label class="form-label">Mode<select class="select" name="mode"><option value="AUTO">AUTO · simulated telemetry</option><option value="FORCE_PASS">Fixture · fresh pass</option><option value="FORCE_FAIL">Fixture · failure</option><option value="FORCE_STALE">Fixture · stale result</option></select></label><label class="form-label">Request note<input class="input" name="note" maxlength="600" /></label><button type="submit" class="btn btn--primary btn--sm">Run simulated verification</button></form>`:''}
+      ${policy.canCheck?`<form id="det-check-form" class="stack-sm"><h3 class="subhead">Approved simulated outcome</h3><label class="form-label">Check<select class="select" name="check_id">${policy.checkList.map(c=>`<option value="${escapeHtml(c.id)}">${escapeHtml(c.title)}</option>`).join('')}</select></label><label class="form-label">Outcome<select class="select" name="outcome" required><option value="">Choose outcome</option><option value="PASS">Pass</option><option value="FAIL">Fail</option><option value="UNABLE">Unable</option></select></label><label class="form-label">Observation<input class="input" name="note" maxlength="1000" /></label><button type="submit" class="btn btn--sm">Record outcome</button></form>`:''}
+      ${policy.canInfo?`<form id="det-info-form" class="stack-sm"><h3 class="subhead">Simulated observation</h3><label class="form-label">Observation<textarea class="textarea" name="notes" required minlength="3" maxlength="1000"></textarea></label><button type="submit" class="btn btn--sm">Submit information</button></form>`:''}
+      ${policy.canEscalate?`<form id="det-escalate-form" class="stack-sm"><h3 class="subhead">Request simulated escalation</h3><label class="form-label">Reason<input class="input" name="reason" required minlength="5" maxlength="1000" /></label><label class="checkbox-row"><input type="checkbox" name="safety_flag" /><span>Record a simulated safety hazard</span></label><button type="submit" class="btn btn--sm">Create draft escalation</button></form>`:''}`;
 
-    // Combined Evidence & Check Timeline
-    const timelineItems = [
-      ...evidence.map((ev) => ({
-        ts: ev.created_at,
-        kind: ev.type,
-        tone: ev.type === 'SAFETY_LOCK' ? 'danger' : ev.type === 'REPAIR_LOG' ? 'info' : ev.type === 'DUPLICATE_REPORT' ? 'amber' : 'emerald',
-        actor: `${ev.actor_name} (${ev.actor_role})`,
-        body: ev.summary,
-      })),
-      ...checkExecs.map((ck) => ({
-        ts: ck.observed_at,
-        kind: `CHECK_${ck.outcome}`,
-        tone: ck.outcome === 'PASS' ? 'emerald' : ck.outcome === 'FAIL' ? 'danger' : 'amber',
-        actor: `${ck.actor_name} (${ck.actor_role})`,
-        body: `${ck.check_id}: ${ck.title}${ck.note ? ' — ' + ck.note : ''}`,
-      })),
-      ...verChecks.map((vk) => ({
-        ts: vk.observed_at,
-        kind: `VERIFY_${vk.result}`,
-        tone: vk.result === 'PASS' ? 'emerald' : 'danger',
-        actor: `${vk.performed_by_name} (${vk.performed_by_role})`,
-        body: `${Number(vk.voltage_v).toFixed(1)}V / ${Number(vk.current_a).toFixed(1)}A / ${Number(vk.temp_c).toFixed(1)}°C${vk.note ? ' — ' + vk.note : ''}`,
-      })),
-    ].sort((a, b) => Date.parse(b.ts || 0) - Date.parse(a.ts || 0));
+    container.innerHTML=`<div class="section-stack">
+      <div class="page-header"><div><div class="row-gap"><button type="button" class="btn btn--sm" id="det-back-btn">Back to ${roleNames[role]}</button><span class="mono">${escapeHtml(inc.code)}</span>${stateBadge(inc.state)}${severityBadge(inc.severity)}</div><h1 class="page-title">${escapeHtml(inc.title)}</h1><p class="page-subtitle">${escapeHtml(bundle.station?.name||inc.station_id)} · ${escapeHtml(CATEGORY_LABELS[inc.category]||inc.category)} · Bays ${escapeHtml(getAffectedBays(inc).join(', '))} · Simulated case</p></div><button type="button" class="btn" id="det-refresh-btn">Refresh</button></div>
+      ${error?renderErrorBanner(error):''}
+      ${policy.active&&!policy.mutationsAllowed?'<div class="banner banner--danger" role="status"><div class="banner__content">Audit integrity not established. This incident is read-only until the server audit passes.</div></div>':''}
+      ${inc.safety_locked?'<div class="banner banner--danger" role="status"><div class="banner__content"><strong>Safety lock active.</strong> Guided actions and bay restoration remain blocked until the deterministic release conditions pass. No equipment action is authorized.</div></div>':''}
+      ${role==='partner'&&inc.state==='GUIDED_CHECKS'&&!policy.canCheck?'<div class="banner banner--amber" role="status"><div class="banner__content">Current server safety or freshness evidence blocks guided checks. Request simulated human review.</div></div>':''}
+      ${flags.length?`<div class="banner banner--amber"><div class="banner__content"><strong>Recorded simulated safety flags</strong><ul class="banner__list">${flags.map(f=>`<li>${escapeHtml(f.code)}</li>`).join('')}</ul></div></div>`:''}
+      <div class="fsm-strip" aria-label="Incident state machine"><span class="fsm-node is-current" aria-current="step">${escapeHtml(STATE_LABELS[inc.state]||inc.state)}</span>${allowed.map(next=>`<span class="fsm-arrow" aria-hidden="true">→</span><span class="fsm-node is-allowed">${escapeHtml(STATE_LABELS[next]||next)}</span>`).join('')}${!allowed.length?'<span class="text-xs muted">Terminal state</span>':''}</div>
+      <div class="grid-detail"><div class="section-stack">
+        <section class="panel"><div class="panel-header"><h2 class="panel-title">Incident summary</h2><span class="text-xs muted">Hypotheses, not measurements</span></div><div class="panel-body stack-md"><p class="text-sm">${escapeHtml(inc.description)}</p>
+          <div><h3 class="subhead">Possible simulated causes</h3>${causes.length?causes.map(c=>`<div class="cause-item"><div class="cause-item__head"><span>${escapeHtml(c.cause)}</span><span class="text-xs muted">${Number.isFinite(c.confidence)?Math.round(c.confidence*100)+'%':'Unknown'}</span></div></div>`).join(''):'<p class="text-sm muted">No causes recorded.</p>'}</div>
+          <div><h3 class="subhead">Handoff</h3>${handoff?`<div class="row-gap"><span class="badge badge--neutral">${escapeHtml(handoff.status)}</span><span>${escapeHtml(handoff.assigned_tech_name||'Awaiting human Ops assignment')}</span></div>`:'<p class="text-sm muted">No active handoff.</p>'}<p class="text-xs muted">All handoffs are simulated; no automatic dispatch.</p></div>
+        </div></section>
+        <section class="panel"><div class="panel-header"><h2 class="panel-title">Recorded evidence</h2><span class="badge badge--neutral">${timeline.length}</span></div><div class="panel-body"><div class="timeline">${timeline.length?timeline.map(row=>`<div class="timeline-item"><div class="timeline-head"><span class="badge badge--neutral">${escapeHtml(row.kind)}</span><span class="text-xs muted">${escapeHtml(row.actor)} · ${escapeHtml(formatDateTime(row.timestamp))}</span></div><div class="timeline-body">${escapeHtml(row.body)}</div></div>`).join(''):'<p class="text-sm muted">No evidence recorded.</p>'}</div></div></section>
+        ${isOps?`<section class="panel"><div class="panel-header"><h2 class="panel-title">Bounded stream and tool history</h2></div><div class="panel-body stack-sm"><h3 class="subhead">Stream runs (${runs.length})</h3>${runs.map(r=>`<div class="row-between"><span>${escapeHtml(r.stream)} · ${escapeHtml(r.engine)}</span><span class="text-xs muted">${escapeHtml(r.safety_verdict?.gate||'REVIEW')}, ${escapeHtml(r.duration_ms??0)}ms</span></div>`).join('')||'<p class="text-xs muted">No stream execution.</p>'}<h3 class="subhead">Tool attempts (${tools.length})</h3>${tools.map(t=>`<div class="row-between"><span class="mono">${escapeHtml(t.tool_name)}</span><span class="text-xs muted">${t.validation_ok===true||t.validation_ok===1?'Recorded success':'Rejected'} · ${escapeHtml(t.duration_ms??0)}ms</span></div>`).join('')||'<p class="text-xs muted">No tool attempts.</p>'}</div></section>`:''}
+        <section class="panel"><div class="panel-header"><h2 class="panel-title">Audit events</h2><span class="badge badge--neutral">${audit.length}</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Sequence</th><th scope="col">Event</th><th scope="col">Transition</th><th scope="col">Actor</th><th scope="col">Hash</th></tr></thead><tbody>${audit.map(ev=>`<tr><td>${escapeHtml(ev.seq)}</td><td>${escapeHtml(ev.event_type)}</td><td>${escapeHtml(ev.from_state||'—')} → ${escapeHtml(ev.to_state||'—')}</td><td>${escapeHtml(ev.actor_role)}</td><td class="hash-trunc" title="${escapeHtml(ev.event_hash)}">${escapeHtml(truncHash(ev.event_hash,12))}</td></tr>`).join('')}</tbody></table></div></section>
+      </div><div class="section-stack">${gateBlock}${humanReview}
+       ${!closed?`<section class="panel"><div class="panel-header"><h2 class="panel-title">${roleNames[role]} actions</h2></div><div class="panel-body stack-md">${actions.trim()?actions:'<p class="text-sm muted">No actions are permitted for this role and state. Use the appropriate simulated workspace.</p>'}</div></section>`:''}
+      </div></div>
+    </div>`;
 
-    const timelineHtml = timelineItems.length
-      ? timelineItems
-          .map(
-            (it) => `
-            <div class="timeline-item">
-              <span class="timeline-dot timeline-dot--${it.tone === 'emerald' ? 'info' : it.tone}" style="${it.tone === 'emerald' ? 'border-color:var(--accent);' : ''}"></span>
-              <div class="timeline-head">
-                <span class="badge badge--${it.tone === 'emerald' ? 'emerald' : it.tone === 'danger' ? 'danger' : it.tone === 'amber' ? 'amber' : 'info'} badge--mono">${escapeHtml(it.kind)}</span>
-                <span class="fw-600 text-xs">${escapeHtml(it.actor)}</span>
-                <span class="text-xs muted mono">${escapeHtml(formatDateTime(it.ts))}</span>
-              </div>
-              <div class="timeline-body">${escapeHtml(it.body)}</div>
-            </div>
-          `
-          )
-          .join('')
-      : '<div class="text-sm muted">No timeline entries yet.</div>';
-
-    // Closure gate checklist
-    const gateRowsHtml = GATE_PREDICATES.map((pred) => {
-      const ok = Boolean(gateChecks[pred.key]);
-      return `
-        <div class="gate-row ${ok ? 'gate-row--pass' : 'gate-row--fail'}">
-          <span class="gate-row__label">
-            <span class="gate-icon ${ok ? 'gate-icon--pass' : 'gate-icon--fail'}">${ok ? '✓' : '✕'}</span>
-            <span>${escapeHtml(pred.label)}</span>
-          </span>
-          <span class="badge ${ok ? 'badge--emerald' : 'badge--danger'} badge--mono">${ok ? 'PASS' : 'BLOCK'}</span>
-        </div>
-      `;
-    }).join('');
-
-    // Incident Audit Events
-    const auditHtml = auditEvents.length
-      ? auditEvents
-          .map(
-            (ev) => `
-            <tr>
-              <td class="mono muted">#${escapeHtml(ev.seq)}</td>
-              <td><span class="badge badge--neutral badge--mono">${escapeHtml(ev.event_type)}</span></td>
-              <td class="mono text-xs">${ev.from_state || ev.to_state ? `${escapeHtml(ev.from_state || '∅')} → ${escapeHtml(ev.to_state || '∅')}` : '—'}</td>
-              <td class="text-xs"><strong>${escapeHtml(ev.actor_name)}</strong> (${escapeHtml(ev.actor_role)})</td>
-              <td class="hash-trunc" title="${escapeHtml(ev.event_hash)}">${escapeHtml(truncHash(ev.event_hash, 10))}</td>
-              <td class="text-xs muted mono">${escapeHtml(formatDateTime(ev.created_at))}</td>
-            </tr>
-          `
-          )
-          .join('')
-      : '<tr><td colspan="6"><div class="empty-state">No audit events for this incident.</div></td></tr>';
-
-    const latestVer = verChecks[0] || null;
-    const latestConf = confirmations[0] || null;
-
-    container.innerHTML = `
-      <div class="section-stack">
-        <div class="page-header" style="margin-bottom:4px;">
-          <div class="stack-sm" style="gap:6px;">
-            <div class="row-gap">
-              <button type="button" class="btn btn--sm" id="det-back-btn">← Back</button>
-              <span class="mono fw-700" style="font-size:18px;">${escapeHtml(inc.code)}</span>
-              ${stateBadge(inc.state)}
-              ${severityBadge(inc.severity)}
-              ${inc.safety_locked ? '<span class="badge badge--danger badge--mono">SAFETY LOCK</span>' : ''}
-              ${Number(inc.duplicate_count || 0) > 0 ? `<span class="badge badge--amber badge--mono">+${escapeHtml(inc.duplicate_count)} duplicate${Number(inc.duplicate_count) > 1 ? 's' : ''}</span>` : ''}
-            </div>
-            <h1 class="page-title">${escapeHtml(inc.title)}</h1>
-            <div class="page-subtitle">
-              ${escapeHtml(station.name || inc.station_id)} (<span class="mono">${escapeHtml(inc.station_id)}</span>) ·
-              <span class="mono">${escapeHtml(CATEGORY_LABELS[inc.category] || inc.category)}</span> ·
-              Bays: <span class="mono fw-600">${escapeHtml(bays.join(', '))}</span> ·
-              Impact: <span class="mono fw-600">${escapeHtml(inc.affected_capacity_slots ?? bays.length * 4)} swaps/hr</span> (sim)
-              ${inc.sim_time_to_restore_min ? ` · Sim TTR: <span class="mono fw-600">${escapeHtml(Number(inc.sim_time_to_restore_min).toFixed(1))}m</span>` : ''}
-            </div>
-          </div>
-          <div class="page-actions">
-            <button type="button" class="btn btn--sm" id="det-refresh-btn">Refresh</button>
-          </div>
-        </div>
-
-        ${inlineError ? renderErrorBanner(inlineError, inlineErrorTitle) : ''}
-
-        ${
-          flags.length
-            ? `<div class="banner banner--danger">
-                <div class="banner__content">
-                  <div class="banner__title">Deterministic Safety Gate Flags (${flags.length})</div>
-                  <ul class="banner__list">${flags.map((f) => `<li><span class="mono fw-600">${escapeHtml(f.code)}</span>: ${escapeHtml(f.message)}</li>`).join('')}</ul>
-                </div>
-              </div>`
-            : ''
-        }
-
-        <div class="fsm-strip" aria-label="Incident state machine progress">
-          ${fsmNodes}
-          <span class="text-xs muted" style="flex-basis:100%;padding-top:4px;border-top:1px dashed var(--border);margin-top:4px;">
-            Allowed next: <span class="mono">${escapeHtml(allowedTransitions.length ? allowedTransitions.join(', ') : 'None (terminal)')}</span>
-          </span>
-        </div>
-
-        <div class="grid-detail">
-          <!-- LEFT COLUMN -->
-          <div class="section-stack">
-            <section class="panel">
-              <div class="panel-header">
-                <div class="row-gap">
-                  <h2 class="panel-title">Agent Multi-Stream Reasoning</h2>
-                  <span class="badge badge--neutral badge--mono">${escapeHtml(engine)}</span>
-                </div>
-                <span class="mono text-xs muted">Confidence: ${inc.confidence !== null && inc.confidence !== undefined ? `${Math.round(Number(inc.confidence) * 100)}%` : '—'}</span>
-              </div>
-              <div class="panel-body stack-md">
-                <p class="text-sm secondary" style="margin:0;">${escapeHtml(inc.description)}</p>
-                <div>
-                  <h3 class="subhead">Ranked Likely Causes</h3>
-                  ${causesHtml}
-                </div>
-                ${
-                  missingQs.length
-                    ? `<div class="banner banner--amber">
-                        <div class="banner__content">
-                          <div class="banner__title">Missing Information Questions</div>
-                          <ul class="banner__list">${missingQs.map((q) => `<li>${escapeHtml(q)}</li>`).join('')}</ul>
-                        </div>
-                      </div>`
-                    : ''
-                }
-                ${agentRunsHtml ? `<div><h3 class="subhead">Stream Execution Summary</h3>${agentRunsHtml}</div>` : ''}
-                <div>
-                  <h3 class="subhead">Bounded Tool Invocation Log (${toolInvocations.length})</h3>
-                  ${toolLogHtml}
-                </div>
-              </div>
-            </section>
-
-            <section class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">Evidence &amp; Check Timeline</h2>
-                <span class="badge badge--neutral badge--mono">${timelineItems.length}</span>
-              </div>
-              <div class="panel-body">
-                <div class="timeline">${timelineHtml}</div>
-              </div>
-            </section>
-
-            <section class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">Incident Audit Events (Hash-Chained)</h2>
-                <span class="badge badge--neutral badge--mono">${auditEvents.length}</span>
-              </div>
-              <div class="panel-body panel-body--flush">
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>Seq</th>
-                        <th>Event</th>
-                        <th>Transition</th>
-                        <th>Actor</th>
-                        <th>SHA-256</th>
-                        <th>Time</th>
-                      </tr>
-                    </thead>
-                    <tbody>${auditHtml}</tbody>
-                  </table>
-                </div>
-              </div>
-            </section>
-          </div>
-
-          <!-- RIGHT COLUMN -->
-          <div class="section-stack">
-            <section class="panel${closureGate.allowed ? '' : ' panel--danger'}">
-              <div class="panel-header">
-                <h2 class="panel-title">Safety &amp; Closure Gate Checklist</h2>
-                <span class="badge ${closureGate.allowed ? 'badge--emerald' : 'badge--danger'} badge--mono">
-                  ${closureGate.allowed ? 'GATE OPEN' : 'GATE BLOCKED'}
-                </span>
-              </div>
-              <div class="panel-body stack-md">
-                <div class="gate-list">${gateRowsHtml}</div>
-                ${
-                  (closureGate.reasons || []).length
-                    ? `<div class="banner banner--danger" style="padding:10px 12px;font-size:12px;">
-                        <div class="banner__content">
-                          <div class="banner__title">Blocking Reasons</div>
-                          <ul class="banner__list">${closureGate.reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}</ul>
-                        </div>
-                      </div>`
-                    : `<div class="banner banner--emerald" style="padding:10px 12px;font-size:12px;">
-                        <div class="banner__content">All 7 deterministic predicates passed. Incident is eligible for closure.</div>
-                      </div>`
-                }
-
-                ${
-                  latestVer
-                    ? `<div class="text-xs secondary" style="background:var(--surface-subtle);padding:8px 10px;border-radius:6px;border:1px solid var(--border);">
-                        <strong>Latest check:</strong> <span class="mono">${escapeHtml(latestVer.result)}</span> ·
-                        ${escapeHtml(Number(latestVer.voltage_v).toFixed(1))}V / ${escapeHtml(Number(latestVer.current_a).toFixed(1))}A / ${escapeHtml(Number(latestVer.temp_c).toFixed(1))}°C ·
-                        ${freshnessBadge(gateChecks.verification_fresh, null, gateChecks.verification_fresh ? 'FRESH' : 'STALE')}
-                        <div class="muted" style="margin-top:2px;">Observed ${escapeHtml(formatRelativeTime(latestVer.observed_at))} (${verChecks.length} total)</div>
-                      </div>`
-                    : ''
-                }
-
-                ${
-                  !isClosed
-                    ? `<button type="button" class="btn ${closureGate.allowed ? 'btn--primary' : 'btn--danger-outline'}" id="det-attempt-close-btn" style="width:100%;">
-                        ${closureGate.allowed ? 'Close Incident & Restore Bays' : 'Attempt Close Incident (Test Gate Rejection)'}
-                      </button>`
-                    : `<div class="badge badge--emerald" style="justify-content:center;padding:8px;">Incident Closed · Bays Restored</div>`
-                }
-              </div>
-            </section>
-
-            ${
-              !isClosed
-                ? `
-                <section class="panel">
-                  <div class="panel-header">
-                    <h2 class="panel-title">Verification Check Runner</h2>
-                  </div>
-                  <div class="panel-body stack-sm">
-                    <form id="det-verify-form" class="stack-sm">
-                      <select class="select" name="mode" aria-label="Verification simulation mode">
-                        <option value="AUTO">AUTO (from live simulated telemetry)</option>
-                        <option value="FORCE_PASS">FORCE_PASS (fresh healthy 58.1V / 14.0A)</option>
-                        <option value="FORCE_FAIL">FORCE_FAIL (simulated voltage sag)</option>
-                        <option value="FORCE_STALE">FORCE_STALE (expired >15m timestamp)</option>
-                      </select>
-                      <input class="input" name="note" type="text" placeholder="Optional verification note…" />
-                      <button type="submit" class="btn btn--info-outline btn--sm">Run Health Verification Check</button>
-                    </form>
-                  </div>
-                </section>
-
-                <section class="panel">
-                  <div class="panel-header">
-                    <h2 class="panel-title">Human Closure Confirmation</h2>
-                  </div>
-                  <div class="panel-body stack-sm">
-                    ${
-                      latestConf
-                        ? `<div class="text-xs muted">Latest: <span class="badge ${latestConf.decision === 'APPROVE' ? 'badge--emerald' : 'badge--danger'} badge--mono">${escapeHtml(latestConf.decision)}</span> by ${escapeHtml(latestConf.confirmed_by)} (${escapeHtml(latestConf.role)})</div>`
-                        : ''
-                    }
-                    <form id="det-confirm-form" class="stack-sm">
-                      <div class="form-grid">
-                        <input class="input" name="confirmed_by" type="text" required value="Priya Nair" placeholder="Your name" />
-                        <select class="select" name="role">
-                          <option value="ops" selected>ops</option>
-                          <option value="technician">technician</option>
-                          <option value="partner">partner</option>
-                        </select>
-                      </div>
-                      <input class="input" name="note" type="text" placeholder="Sign-off note…" value="Reviewed fresh passing telemetry and physical safety." />
-                      <label class="checkbox-row text-xs">
-                        <input type="checkbox" name="attestation" checked />
-                        <span>I attest that I am a human reviewer confirming safe bay restoration.</span>
-                      </label>
-                      <div class="btn-group">
-                        <button type="submit" name="decision" value="APPROVE" class="btn btn--primary btn--sm" style="flex:1;">Approve Closure</button>
-                        <button type="submit" name="decision" value="REJECT" class="btn btn--danger-outline btn--sm" style="flex:1;">Reject → Repair</button>
-                      </div>
-                    </form>
-                  </div>
-                </section>
-
-                <section class="panel">
-                  <div class="panel-header">
-                    <h2 class="panel-title">Contextual Workflow Actions</h2>
-                  </div>
-                  <div class="panel-body stack-md">
-                    ${
-                      inc.state === 'ESCALATED'
-                        ? `<form id="det-assign-form" class="stack-sm">
-                            <div class="subhead">Ops: Assign Technician</div>
-                            <div class="form-grid">
-                              <input class="input" name="technician_name" type="text" required value="Arjun Mehta" />
-                              <input class="input" name="eta_minutes" type="number" min="5" max="240" value="20" />
-                            </div>
-                            <button type="submit" class="btn btn--sm">Assign Technician</button>
-                          </form>`
-                        : ''
-                    }
-                    ${
-                      inc.state === 'TECH_ASSIGNED' || inc.state === 'AWAITING_REPAIR'
-                        ? `<button type="button" class="btn btn--sm" id="det-start-repair-btn">Start Repair (→ IN_REPAIR)</button>`
-                        : ''
-                    }
-                    ${
-                      ['IN_REPAIR', 'TECH_ASSIGNED', 'AWAITING_REPAIR', 'GUIDED_CHECKS'].includes(inc.state)
-                        ? `<form id="det-repair-form" class="stack-sm">
-                            <div class="subhead">Log Repair Evidence</div>
-                            <input class="input" name="summary" type="text" required minlength="5" placeholder="Repair summary…" value="Replaced faulty connector harness and tested rail continuity." />
-                            <div class="row-between">
-                              <label class="checkbox-row text-xs">
-                                <input type="checkbox" name="ready_for_verification" checked />
-                                <span>Ready for verification</span>
-                              </label>
-                              <button type="submit" class="btn btn--sm">Save Repair Log</button>
-                            </div>
-                          </form>`
-                        : ''
-                    }
-                    ${
-                      !inc.safety_locked && ['GUIDED_CHECKS', 'NEEDS_INFO', 'TRIAGING'].includes(inc.state)
-                        ? `<form id="det-check-form" class="stack-sm">
-                            <div class="subhead">Run Approved Partner Check</div>
-                            <select class="select" name="check_id">
-                              ${approvedChecks.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.id)} — ${escapeHtml(c.title)}</option>`).join('')}
-                            </select>
-                            <input class="input" name="note" type="text" placeholder="Observation note…" />
-                            <div class="btn-group">
-                              <button type="submit" name="outcome" value="PASS" class="btn btn--xs" style="border-color:var(--accent);color:var(--accent);">PASS</button>
-                              <button type="submit" name="outcome" value="FAIL" class="btn btn--xs btn--danger-outline">FAIL</button>
-                              <button type="submit" name="outcome" value="UNABLE" class="btn btn--xs">UNABLE</button>
-                            </div>
-                          </form>
-                          <form id="det-info-form" class="stack-sm">
-                            <div class="subhead">Submit Info Evidence</div>
-                            <input class="input" name="notes" type="text" required minlength="3" placeholder="e.g., Amber LED steady, no burnt odor" />
-                            <button type="submit" class="btn btn--xs">Submit Info</button>
-                          </form>`
-                        : ''
-                    }
-                    ${
-                      ['REPORTED', 'TRIAGING', 'NEEDS_INFO', 'GUIDED_CHECKS', 'IN_REPAIR', 'AWAITING_REPAIR', 'VERIFYING'].includes(inc.state)
-                        ? `<form id="det-escalate-form" class="stack-sm">
-                            <div class="subhead">Manual Safety Escalation</div>
-                            <input class="input" name="reason" type="text" required minlength="5" placeholder="Reason for escalation…" value="Requires certified technician inspection." />
-                            <button type="submit" class="btn btn--danger-outline btn--xs">Escalate Incident</button>
-                          </form>`
-                        : ''
-                    }
-                  </div>
-                </section>
-              `
-                : ''
-            }
-          </div>
-        </div>
-      </div>
-    `;
-
-    // Handlers
-    container.querySelector('#det-back-btn')?.addEventListener('click', () => {
-      ctx.navigateRole(ctx.lastRole || 'ops');
-    });
-    container.querySelector('#det-refresh-btn')?.addEventListener('click', () => {
-      inlineError = null;
-      loadAndRender();
-    });
-
-    const handleAction = async (fn, successMsg, failTitle = 'Action Rejected') => {
-      inlineError = null;
-      try {
-        const res = await fn();
-        if (successMsg) toast(typeof successMsg === 'function' ? successMsg(res) : successMsg, { type: 'success' });
-        await loadAndRender();
-      } catch (err) {
-        inlineError = err;
-        inlineErrorTitle = failTitle;
-        toast(err.code === 'CLOSURE_GATE_BLOCKED' ? 'Closure Gate BLOCKED — see exact reasons above.' : err.message, {
-          type: 'error',
-          durationMs: 6500,
-        });
-        draw(bundle, catalog);
-        container.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+    const currentPolicy=()=>deriveViewPolicy(bundle,role);
+    const actorName=role==='tech'?handoff?.assigned_tech_name:role==='partner'?'Simulated partner':'Simulated Ops';
+    const actor={actor_role:policy.role,actor_name:actorName};
+    const act=async(form,fn,message)=>{
+      if(busy)return;busy=true;error=null;setFormBusy(form,true);
+      try{const result=await fn();toast(typeof message==='function'?message(result):message,{type:'info'});}
+      catch(err){error=err;toast('Action not accepted. Current evidence will be refreshed.',{type:'error'});}
+      finally{busy=false;await loadAndRender();}
     };
-
-    container.querySelector('#det-attempt-close-btn')?.addEventListener('click', () => {
-      handleAction(
-        () => api.closeIncident(incidentId, { actor_role: 'ops', actor_name: 'Priya Nair', note: 'Closure requested from Incident Detail console.' }),
-        (r) => `${r?.incident?.code || inc.code} CLOSED and bays restored!`,
-        'CLOSURE GATE BLOCKED'
-      );
-    });
-
-    container.querySelector('#det-verify-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const mode = e.target.mode.value;
-      const note = e.target.note.value.trim();
-      handleAction(
-        () => api.runVerification(incidentId, { actor_role: 'technician', actor_name: 'Arjun Mehta', mode, ...(note ? { note } : {}) }),
-        (res) => {
-          const ok = res?.verification_check?.result === 'PASS' && res?.gate?.allowed;
-          if (!ok) {
-            setTimeout(() => toast(`Verification gate blocked: ${(res?.gate?.reasons || []).join('; ') || 'failed/stale'}`, { type: 'error', durationMs: 6000 }), 10);
-          }
-          return ok ? `Fresh verification PASSED (${mode}) — state updated.` : null;
-        },
-        'Verification Failed'
-      );
-    });
-
-    container.querySelector('#det-confirm-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const decision = e.submitter?.value || 'APPROVE';
-      handleAction(
-        () =>
-          api.confirmClosure(incidentId, {
-            verification_check_id: closureGate.latest_check?.id || verChecks[0]?.id,
-            confirmed_by: e.target.confirmed_by.value.trim(),
-            role: e.target.role.value,
-            decision,
-            attestation: Boolean(e.target.attestation.checked),
-            note: e.target.note.value.trim(),
-          }),
-        `Human confirmation recorded: ${decision}.`,
-        'Confirmation Rejected'
-      );
-    });
-
-    container.querySelector('#det-assign-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      handleAction(
-        () =>
-          api.assignTech(incidentId, {
-            assigned_by: 'Priya Nair (Ops)',
-            assigned_by_role: 'ops',
-            technician_name: e.target.technician_name.value.trim(),
-            eta_minutes: Number(e.target.eta_minutes.value || 20),
-          }),
-        'Technician assigned.'
-      );
-    });
-
-    container.querySelector('#det-start-repair-btn')?.addEventListener('click', () => {
-      handleAction(
-        () => api.startRepair(incidentId, { actor_role: 'technician', actor_name: 'Arjun Mehta', note: 'Started on-site repair.' }),
-        'Repair started.'
-      );
-    });
-
-    container.querySelector('#det-repair-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      handleAction(
-        () =>
-          api.recordRepairEvidence(incidentId, {
-            actor_role: 'technician',
-            actor_name: 'Arjun Mehta',
-            summary: e.target.summary.value.trim(),
-            ready_for_verification: Boolean(e.target.ready_for_verification.checked),
-          }),
-        'Repair evidence saved.'
-      );
-    });
-
-    container.querySelector('#det-check-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const outcome = e.submitter?.value || 'PASS';
-      const checkId = e.target.check_id.value;
-      handleAction(
-        () =>
-          api.executeCheck(incidentId, {
-            check_id: checkId,
-            outcome,
-            actor_role: 'partner',
-            actor_name: inc.reporter_name || 'Rajesh Kumar',
-            note: e.target.note.value.trim(),
-          }),
-        `Check ${checkId} recorded: ${outcome}.`
-      );
-    });
-
-    container.querySelector('#det-info-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      handleAction(
-        () =>
-          api.submitInfo(incidentId, {
-            actor_role: 'partner',
-            actor_name: inc.reporter_name || 'Rajesh Kumar',
-            answers: { notes: e.target.notes.value.trim() },
-          }),
-        'Info evidence submitted.'
-      );
-    });
-
-    container.querySelector('#det-escalate-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      handleAction(
-        () =>
-          api.escalateIncident(incidentId, {
-            actor_role: 'ops',
-            actor_name: 'Priya Nair',
-            reason: e.target.reason.value.trim(),
-            safety_flag: false,
-            priority: 'P2_URGENT',
-          }),
-        'Incident escalated with draft handoff.'
-      );
-    });
+    container.querySelector('#det-back-btn')?.addEventListener('click',()=>ctx.navigateRole(role));
+    container.querySelector('#det-refresh-btn')?.addEventListener('click',()=>{if(!busy){error=null;loadAndRender();}});
+    container.querySelector('#det-attempt-close-btn')?.addEventListener('click',()=>{if(currentPolicy().canClose)act(null,()=>api.closeIncident(incidentId,{...actor}),r=>r.incident.state==='CLOSED'?'Incident closed after audited simulated restoration.':'Closure was not completed.');});
+    const confirmationForm=container.querySelector('#det-confirm-form');
+    confirmationForm?.querySelector('[name="attestation"]')?.addEventListener('change',e=>{confirmationForm.querySelector('[value="APPROVE"]').disabled=!(e.target.checked&&currentPolicy().canApprove);});
+    const submitReview=decision=>{
+      const fd=new FormData(confirmationForm),p=currentPolicy();
+      if(!confirmationForm.reportValidity()||!['APPROVE','REJECT'].includes(decision)||!p.canReview||!p.exactId||decision==='APPROVE'&&(!p.canApprove||fd.get('attestation')!=='on'))return;
+      act(confirmationForm,()=>api.confirmClosure(incidentId,{verification_check_id:p.exactId,confirmed_by:String(fd.get('confirmed_by')).trim(),role:p.role,decision,attestation:fd.get('attestation')==='on',note:String(fd.get('note')||'').trim()}),'Human simulated review recorded.');
+    };
+    confirmationForm?.addEventListener('submit',e=>{e.preventDefault();if(e.submitter?.value==='APPROVE')submitReview('APPROVE');});
+    confirmationForm?.querySelector('[value="REJECT"]')?.addEventListener('click',()=>submitReview('REJECT'));
+    function wire(id,permit,handler,message) {
+      container.querySelector('#'+id)?.addEventListener('submit',e=>{
+        e.preventDefault();
+        if(!currentPolicy()[permit])return;
+        act(e.target,()=>handler(new FormData(e.target)),message);
+      });
+    }
+    wire('det-assign-form','canAssign',fd=>api.assignTech(incidentId,{assigned_by:'Simulated Ops',assigned_by_role:'ops',technician_name:String(fd.get('technician_name')).trim(),eta_minutes:Number(fd.get('eta_minutes'))}),'Simulated handoff assigned.');
+    container.querySelector('#det-start-repair-btn')?.addEventListener('click',()=>{if(currentPolicy().canStartRepair)act(null,()=>api.startRepair(incidentId,actor),'Simulated repair started.');});
+    wire('det-repair-form','canRepair',fd=>api.recordRepairEvidence(incidentId,{...actor,summary:String(fd.get('summary')).trim(),ready_for_verification:fd.get('ready_for_verification')==='on'}),'Simulated evidence recorded.');
+    wire('det-verify-form','canVerify',fd=>api.runVerification(incidentId,{...actor,mode:fd.get('mode'),note:String(fd.get('note')||'').trim()}),r=>r.gate?.allowed?'Verification accepted; human review required.':'Verification recorded; gate remains blocked.');
+    wire('det-check-form','canCheck',fd=>api.executeCheck(incidentId,{...actor,check_id:fd.get('check_id'),outcome:fd.get('outcome'),note:String(fd.get('note')||'').trim()}),'Simulated outcome recorded.');
+    wire('det-info-form','canInfo',fd=>api.submitInfo(incidentId,{...actor,answers:{notes:String(fd.get('notes')).trim()}}),'Simulated observation recorded.');
+    wire('det-escalate-form','canEscalate',fd=>api.escalateIncident(incidentId,{...actor,reason:String(fd.get('reason')).trim(),safety_flag:fd.get('safety_flag')==='on',priority:fd.get('safety_flag')==='on'?'P1_SAFETY':'P2_URGENT'}),'Simulated draft escalation recorded.');
   }
-
   await loadAndRender();
 }
