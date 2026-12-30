@@ -1,17 +1,72 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { CONFIG } from '../config.js';
-import { initDatabase, resetDatabaseFile, appendAuditEvent, refreshStationStatus } from './database.js';
+import { initDatabase, appendAuditEvent, refreshStationStatus, safeJsonParse, verifyAuditChain, verifyAuditHistory, withTransaction } from './database.js';
 
 function isoMinutesAgo(mins, base = Date.now()) {
   return new Date(base - mins * 60 * 1000).toISOString();
 }
 
-export function seedDatabase(db, { now = Date.now(), skipIfPopulated = true } = {}) {
-  const existing = db.prepare('SELECT COUNT(*) AS count FROM stations').get();
-  if (skipIfPopulated && existing.count > 0) {
-    return { seeded: false, reason: 'already_populated' };
-  }
+const SEED_TABLES=['stations','bays','batteries','telemetry_snapshots','incidents','evidence','check_executions','verification_checks','human_confirmations','handoffs','agent_runs','tool_invocations','audit_events'];
+const SEED_STATIONS=['STN-NCR-01','STN-NCR-02','STN-NCR-03','STN-NCR-04','STN-NCR-05'];
+const SEED_SCENARIOS=[['inc_seed_1001','INC-1001','STN-NCR-01'],['inc_seed_1002','INC-1002','STN-NCR-02'],['inc_seed_1003','INC-1003','STN-NCR-03']];
+const GENERATION_PREFIX='stationpulse-generation-';
+const GENERATION_LIMIT=16;
 
+function validateReferenceTime(now) {
+  if(!Number.isSafeInteger(now)||![now-120*60000,now+11*60000].every(ms=>Number.isFinite(new Date(ms).getTime())&&/^\d{4}-/.test(new Date(ms).toISOString()))) throw new Error('Seed reference time must be a valid integer epoch in milliseconds');
+}
+
+function validateSeededGeneration(db) {
+  const invalid=()=>{throw new Error('Existing simulation generation is partial or invalid; retain it and create a new isolated generation');};
+  const audit=verifyAuditChain(db),history=verifyAuditHistory(db);
+  if(!audit.valid||!history.valid||db.prepare('PRAGMA foreign_key_check').get()) invalid();
+  const first=db.prepare('SELECT event_type,incident_id,payload_json FROM audit_events WHERE seq=1').get();
+  const marker=safeJsonParse(first?.payload_json,{});
+  if(first?.event_type!=='SYSTEM_SEEDED'||first.incident_id!==null||marker?.stations!==SEED_STATIONS.length||JSON.stringify(marker?.scenarios)!==JSON.stringify(SEED_SCENARIOS.map(x=>x[1]))) invalid();
+  for(const stationId of SEED_STATIONS){
+    const station=db.prepare('SELECT id,is_simulated FROM stations WHERE id=?').get(stationId);
+    if(!station||station.is_simulated!==1) invalid();
+    for(let i=1;i<=4;i++) if(!db.prepare('SELECT id FROM bays WHERE id=? AND station_id=? AND bay_code=?').get(`${stationId}:B${i}`,stationId,`B${i}`)) invalid();
+  }
+  for(const [id,code,stationId] of SEED_SCENARIOS) if(!db.prepare('SELECT id FROM incidents WHERE id=? AND code=? AND station_id=?').get(id,code,stationId)) invalid();
+  for(const [table,ids] of [
+    ['telemetry_snapshots',['tel_seed_01','tel_seed_01_ok','tel_seed_02','tel_seed_03','tel_seed_04','tel_seed_05']],
+    ['batteries',[...Array.from({length:20},(_,i)=>`BAT-${101+i}`),'BAT-901','BAT-902','BAT-903','BAT-904']],
+    ['evidence',['ev_1001_1','ev_1001_2','ev_1002_1','ev_1002_2','ev_1002_3','ev_1003_repair']],
+    ['check_executions',['chk_1003_1']],
+    ['verification_checks',['ver_1003_stale','ver_1003_fail']],
+    ['handoffs',['ho_seed_1002','ho_seed_1003']],
+    ['agent_runs',['run_1001_triage','run_1001_driver','run_1002_esc','run_1003_ver']],
+    ['tool_invocations',['ti_1001_1','ti_1001_2','ti_1001_3']]
+  ]){
+    const find=db.prepare(`SELECT id FROM ${table} WHERE id=?`);
+    if(!ids.every(id=>find.get(id))) invalid();
+  }
+  return {stations:db.prepare('SELECT count(*) n FROM stations').get().n,incidents:db.prepare('SELECT count(*) n FROM incidents').get().n,audit_events:audit.total_events,audit_head_hash:audit.head_hash};
+}
+
+export function seedDatabase(db,{now=Date.now(),skipIfPopulated=true}={}) {
+  validateReferenceTime(now);
+  return withTransaction(db,()=>{
+    const tables=db.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
+    if(tables.length!==SEED_TABLES.length||!SEED_TABLES.every(name=>tables.includes(name)))throw new Error('Simulation schema is partial or contains unrelated tables');
+    const populated=SEED_TABLES.some(table=>Boolean(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()));
+    if(populated){
+      const validated=validateSeededGeneration(db);
+      if(!skipIfPopulated) throw new Error('Refusing to replace an existing valid simulation generation');
+      return {seeded:false,reason:'already_populated',...validated};
+    }
+    seedEmptyDatabase(db,now);
+    const validated=validateSeededGeneration(db);
+    if(validated.stations!==5||validated.incidents!==3||validated.audit_events!==15) throw new Error('Seed scenario count validation failed');
+    return {seeded:true,...validated};
+  });
+}
+
+function seedEmptyDatabase(db,now) {
   const ts = (minsAgo) => isoMinutesAgo(minsAgo, now);
 
   // 1. Seed 5 simulated EV swap stations (Delhi NCR corridor)
@@ -167,7 +222,7 @@ export function seedDatabase(db, { now = Date.now(), skipIfPopulated = true } = 
       'Repeated mains trip and burnt odor near junction box',
       'After a brief grid fluctuation, Bays B1 and B2 went dark and the station partner noticed a burnt plastic smell near the distribution box. Partner stepped back and did not reset the MCB.',
       '["burnt_odor","mains_trip","overheat"]', 'partner', 'Sunita Verma',
-      ?, 0.48, '["Confirm everyone is keeping >=2m distance from Bays B1/B2 and junction box."]', '[]',
+      ?, 0.48, '["Confirm the simulated safety lock and human Ops review remain active."]', '[]',
       ?, 1, 'ho_seed_1002', 8, 1, ?, ?, ?)
   `).run(inc2Id, JSON.stringify(inc2Causes), JSON.stringify(inc2Flags), ts(42), ts(39), ts(41));
 
@@ -186,8 +241,8 @@ export function seedDatabase(db, { now = Date.now(), skipIfPopulated = true } = 
       id, incident_id, priority, status, reason, required_skills_json, safety_precautions_json, dossier_json, created_at, updated_at
     ) VALUES ('ho_seed_1002', ?, 'P1_SAFETY', 'DRAFT',
       'Safety Gate triggered: burnt odor + 49.2°C pack temp + 184.5V mains sag. No partner hands-on checks allowed.',
-      '["High-voltage certified technician","Thermal imaging camera","LOTO kit"]',
-      '["Do not reset tripped MCB","Keep 2m exclusion perimeter","Inspect with thermal camera before touching enclosure","Wear Class 0 insulated gloves"]',
+      '["Simulated safety review","Human Ops coordination"]',
+      '["Simulation only. No equipment action.","Human Ops review required."]',
       ?, ?, ?)
   `).run(inc2Id, JSON.stringify(handoffDossier), ts(40), ts(40));
 
@@ -231,12 +286,12 @@ export function seedDatabase(db, { now = Date.now(), skipIfPopulated = true } = 
       assigned_tech_name, assigned_by, eta_minutes, created_at, assigned_at, updated_at
     ) VALUES ('ho_seed_1003', ?, 'P2_URGENT', 'IN_PROGRESS',
       'Persistent ERR_CC_CV_DROPOUT on Bay B1 after guided checks.',
-      '["Power electronics module swap","Load bank test"]',
-      '["Isolate bay breaker before module swap","Verify torque on external rails"]',
+      '["Simulated repair evidence review","Synthetic verification review"]',
+      '["Simulation only. No equipment action.","Preserve verification gate."]',
       ?, 'Arjun Mehta', 'Priya Nair (Ops)', 25, ?, ?, ?)
   `).run(inc3Id, JSON.stringify({ incident_code: 'INC-1003', station_name: 'Vaishali Metro Annex', affected_bays: ['B1'] }), ts(95), ts(90), ts(4));
 
-  db.prepare(`INSERT INTO check_executions (id, incident_id, check_id, title, instruction, outcome, actor_role, actor_name, note, observed_at) VALUES (?, ?, 'CHK_TRY_KNOWN_GOOD_PACK', 'Test bay with one known-good ambient battery pack', 'Insert a cool spare battery pack to isolate pack vs bay.', 'FAIL', 'partner', 'Vikram Patel', 'Known-good pack also stalled at 4.3A.', ?)`)
+  db.prepare(`INSERT INTO check_executions (id, incident_id, check_id, title, instruction, outcome, actor_role, actor_name, note, observed_at) VALUES (?, ?, 'CHK_TRY_KNOWN_GOOD_PACK', 'Test bay with one known-good ambient battery pack', 'Record synthetic check outcome only. No equipment action.', 'FAIL', 'partner', 'Vikram Patel', 'Known-good pack also stalled at 4.3A.', ?)`)
     .run('chk_1003_1', inc3Id, ts(100));
 
   db.prepare(`INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at) VALUES (?, ?, 'REPAIR_LOG', 'technician', 'Arjun Mehta', ?, ?, ?)`)
@@ -287,18 +342,91 @@ export function seedDatabase(db, { now = Date.now(), skipIfPopulated = true } = 
     { incidentId: inc1Id, eventType: 'STATE_CHANGED', fromState: 'TRIAGING', toState: 'GUIDED_CHECKS', actorRole: 'agent', actorName: 'Diagnostics Stream', payload: { check_ids: inc1Checks, confidence: 0.86 }, createdAt: ts(22) },
   ];
 
-  for (const ev of seedAudit) {
-    appendAuditEvent(db, ev);
+  for (const [index,ev] of seedAudit.entries()) {
+    appendAuditEvent(db,{...ev,eventId:`evt_seed_${String(index+1).padStart(3,'0')}`});
   }
-
-  return { seeded: true, stations: stations.length, incidents: 3, audit_events: seedAudit.length };
 }
 
-const isCli = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
-if (isCli) {
-  const shouldReset = process.argv.includes('--reset');
-  const db = shouldReset ? resetDatabaseFile(CONFIG.DB_PATH) : initDatabase(CONFIG.DB_PATH);
-  const result = seedDatabase(db, { skipIfPopulated: !shouldReset });
-  console.log(JSON.stringify({ ok: true, mode: shouldReset ? 'reset+seed' : 'seed', db_path: CONFIG.DB_PATH, ...result }, null, 2));
-  db.close();
+function existingPath(file) {
+  try {return fs.lstatSync(file);} catch(err) {if(err.code==='ENOENT')return null;throw err;}
+}
+
+function schemaObjects(db) {
+  return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+}
+
+export function preflightSeedTarget(dbPath=CONFIG.DB_PATH) {
+  if(typeof dbPath!=='string'||!dbPath.trim())throw new Error('A valid simulation database path is required');
+  if(dbPath===':memory:')return {db_path:dbPath,exists:false,result:null};
+  const resolved=path.resolve(dbPath),stat=existingPath(resolved);
+  if(!stat)return {db_path:resolved,exists:false,result:null};
+  if(!stat.isFile()||stat.nlink!==1)throw new Error('Configured simulation path is not an ordinary database file with one link');
+  let readonly,referenceDb;
+  try {
+    readonly=new DatabaseSync(resolved,{readOnly:true});
+    const objects=schemaObjects(readonly);
+    if(!objects.length)throw new Error('Existing empty database has no StationPulse schema');
+    referenceDb=initDatabase(':memory:');
+    if(JSON.stringify(objects)!==JSON.stringify(schemaObjects(referenceDb))) throw new Error('Incomplete or unrelated SQLite schema');
+    const populated=SEED_TABLES.some(table=>Boolean(readonly.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()));
+    const result=populated?{seeded:false,reason:'already_populated',...validateSeededGeneration(readonly)}:null;
+    return {db_path:resolved,exists:true,dev:stat.dev,ino:stat.ino,result};
+  } catch(err) {
+    throw new Error('Configured simulation database is partial or invalid, or contains an unrelated schema; existing file was not opened for writing',{cause:err});
+  } finally {
+    if(referenceDb)referenceDb.close();
+    if(readonly)readonly.close();
+  }
+}
+
+export function assertSeedTargetUnchanged(preflight) {
+  if(preflight.db_path===':memory:')return;
+  const current=existingPath(preflight.db_path);
+  if((!preflight.exists&&current)||(preflight.exists&&(!current?.isFile()||current.nlink!==1||current.dev!==preflight.dev||current.ino!==preflight.ino))) throw new Error('Configured database changed after preflight; retry without modifying it');
+}
+
+export function createFreshDemoGeneration(dbPath=CONFIG.DB_PATH,{now=Date.now()}={}) {
+  validateReferenceTime(now);
+  if(typeof dbPath!=='string'||!dbPath.trim()||dbPath===':memory:')throw new Error('A disk simulation path is required for a new generation');
+  const absolute=path.resolve(dbPath);
+  fs.mkdirSync(path.dirname(absolute),{recursive:true});
+  const base=fs.realpathSync(path.dirname(absolute));
+  const previous=path.join(base,path.basename(absolute));
+  const previousStat=existingPath(previous);
+  if(previousStat&&!previousStat.isFile())throw new Error('Configured simulation path is not an ordinary database file');
+  const retained=fs.readdirSync(base,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&entry.name.startsWith(GENERATION_PREFIX)).length;
+  if(retained>=GENERATION_LIMIT)throw new Error('Generation retention limit reached; preserve existing history before starting another database');
+  const directory=fs.mkdtempSync(path.join(base,GENERATION_PREFIX));
+  fs.chmodSync(directory,0o700);
+  const file=path.join(directory,'stationpulse.db');
+  let db;
+  try {
+    db=initDatabase(file);
+    fs.chmodSync(file,0o600);
+    const seeded=seedDatabase(db,{now,skipIfPopulated:false});
+    db.close();db=null;
+    return {ok:true,mode:'reset+seed',db_path:file,generation_id:path.basename(directory),previous_db_path:previous,previous_db_exists:Boolean(previousStat),previous_audit_status:previousStat?'not_opened':'not_present',history_preserved:true,...seeded};
+  } catch(err) {
+    throw new Error(`New generation could not be initialized at ${file}; its directory is retained for inspection and existing history was not modified`,{cause:err});
+  } finally {if(db)db.close();}
+}
+
+const isCli=process.argv[1]&&fileURLToPath(import.meta.url)===path.resolve(process.argv[1]);
+if(isCli) {
+  let db;
+  const args=process.argv.slice(2),reset=args.length===1&&args[0]==='--reset';
+  try {
+    if(args.length&&!reset) throw new Error('Usage: npm run seed or npm run reset (no extra arguments)');
+    if(reset) console.log(JSON.stringify(createFreshDemoGeneration(),null,2));
+    else {
+      const preflight=preflightSeedTarget();
+      assertSeedTargetUnchanged(preflight);
+      let result=preflight.result;
+      if(!result){db=initDatabase(preflight.db_path);result=seedDatabase(db);}
+      console.log(JSON.stringify({ok:true,mode:'seed',db_path:preflight.db_path,...result},null,2));
+    }
+  } catch(err) {
+    console.error(JSON.stringify({ok:false,mode:reset?'reset+seed':'seed',error:err.message}));
+    process.exitCode=1;
+  } finally {if(db)db.close();}
 }

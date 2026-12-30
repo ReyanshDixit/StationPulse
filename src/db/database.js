@@ -123,19 +123,24 @@ export function initDatabase(dbPath = CONFIG.DB_PATH) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA recursive_triggers = ON;');
-  db.function('sp_audit_hash', (prevHash,eventId,incidentId,eventType,fromState,toState,actorRole,actorName,payloadJson,createdAt)=>computeAuditHash({prevHash,eventId,incidentId,eventType,fromState,toState,actorRole,actorName,payloadJson,createdAt}));
-  db.function('sp_known_state', state => Number(INCIDENT_STATES.includes(state)));
-  db.function('sp_allowed_transition', (from, to) => Number(canTransition(from,to)));
-  db.function('sp_can_close', id => Number(closurePermits.get(db)?.id === id));
-  db.function('sp_can_restore', (station, bay) => { const permit=closurePermits.get(db); return Number(Boolean(permit && permit.station_id===station && safeJsonParse(permit.affected_bay_ids_json,[]).includes(bay))); });
-  if (dbPath !== ':memory:') {
-    db.exec('PRAGMA journal_mode = WAL;');
+  try {
+    db.exec('PRAGMA foreign_keys = ON;');
+    db.exec('PRAGMA recursive_triggers = ON;');
+    db.function('sp_audit_hash', (prevHash,eventId,incidentId,eventType,fromState,toState,actorRole,actorName,payloadJson,createdAt)=>computeAuditHash({prevHash,eventId,incidentId,eventType,fromState,toState,actorRole,actorName,payloadJson,createdAt}));
+    db.function('sp_known_state', state => Number(INCIDENT_STATES.includes(state)));
+    db.function('sp_allowed_transition', (from, to) => Number(canTransition(from,to)));
+    db.function('sp_can_close', id => Number(closurePermits.get(db)?.id === id));
+    db.function('sp_can_restore', (station, bay) => { const permit=closurePermits.get(db); return Number(Boolean(permit && permit.station_id===station && safeJsonParse(permit.affected_bay_ids_json,[]).includes(bay))); });
+    if (dbPath !== ':memory:') {
+      db.exec('PRAGMA journal_mode = WAL;');
+    }
+    const schemaSql = fs.readFileSync(CONFIG.SCHEMA_PATH, 'utf8');
+    db.exec(schemaSql);
+    return db;
+  } catch(err) {
+    try { db.close(); } catch {}
+    throw err;
   }
-  const schemaSql = fs.readFileSync(CONFIG.SCHEMA_PATH, 'utf8');
-  db.exec(schemaSql);
-  return db;
 }
 
 export function getDb() {
@@ -172,6 +177,7 @@ export function resetDatabaseFile(dbPath = CONFIG.DB_PATH) {
  * Append a hash-chained event to the immutable audit_events table.
  */
 export function appendAuditEvent(db, {
+  eventId: suppliedEventId = null,
   incidentId = null,
   eventType,
   fromState = null,
@@ -185,7 +191,8 @@ export function appendAuditEvent(db, {
   if (!verifyAuditChain(db).valid) throw new Error("Cannot append to a corrupt audit chain");
   const lastRow = db.prepare('SELECT seq,event_hash FROM audit_events ORDER BY seq DESC LIMIT 1').get();
   const prevHash = lastRow ? lastRow.event_hash : 'GENESIS';
-  const eventId = generateId('evt');
+  if(suppliedEventId!==null && (typeof suppliedEventId!=='string'||!/^[A-Za-z0-9_-]{1,60}$/.test(suppliedEventId))) throw new Error('Invalid audit event identifier');
+  const eventId = suppliedEventId ?? generateId('evt');
   const payloadJson = JSON.stringify(payload);
   const eventHash = computeAuditHash({
     prevHash,

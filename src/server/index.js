@@ -1,12 +1,14 @@
 import { CONFIG } from '../config.js';
 import { closeDb, initDatabase, setDb, verifyAuditChain } from '../db/database.js';
-import { seedDatabase } from '../db/seed.js';
+import { seedDatabase, preflightSeedTarget, assertSeedTargetUnchanged } from '../db/seed.js';
 import { createApp } from './app.js';
 import { createLocalHttpServer, loopbackBindHost } from './perimeter.js';
 
 const bindHost = loopbackBindHost(CONFIG.HOST);
 if (!Number.isInteger(CONFIG.PORT) || CONFIG.PORT < 0 || CONFIG.PORT > 65535) throw new Error('Invalid local server port.');
-const db = initDatabase(CONFIG.DB_PATH);
+const preflight=preflightSeedTarget();
+assertSeedTargetUnchanged(preflight);
+const db = initDatabase(preflight.db_path);
 setDb(db);
 
 const seedResult = seedDatabase(db, { skipIfPopulated: true });
