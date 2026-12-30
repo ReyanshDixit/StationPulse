@@ -221,3 +221,60 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_station_time ON telemetry_snapshots(sta
 CREATE INDEX IF NOT EXISTS idx_evidence_incident ON evidence(incident_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_audit_incident ON audit_events(incident_id, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_verifications_incident ON verification_checks(incident_id, observed_at DESC);
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_replace
+BEFORE INSERT ON audit_events
+WHEN EXISTS (SELECT 1 FROM audit_events WHERE event_id=NEW.event_id OR seq=NEW.seq)
+BEGIN
+  SELECT RAISE(ABORT, 'audit_events replacement is prohibited');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_incidents_valid_insert
+BEFORE INSERT ON incidents
+WHEN sp_known_state(NEW.state)=0 OR NEW.state='CLOSED'
+BEGIN
+  SELECT RAISE(ABORT, 'Invalid initial incident state');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_incidents_valid_transition
+BEFORE UPDATE ON incidents
+WHEN OLD.state='CLOSED' OR (NEW.state!=OLD.state AND (sp_allowed_transition(OLD.state,NEW.state)=0 OR (NEW.state='CLOSED' AND sp_can_close(OLD.id)=0))) OR (OLD.safety_locked=1 AND NEW.safety_locked=0 AND sp_can_close(OLD.id)=0)
+BEGIN
+  SELECT RAISE(ABORT, 'Incident transition or lock release denied');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_bays_guard_restore
+BEFORE UPDATE OF status ON bays
+WHEN NEW.status!=OLD.status AND (NEW.status='AVAILABLE' OR OLD.status='LOCKED_SAFETY') AND sp_can_restore(OLD.station_id,OLD.bay_code)=0
+BEGIN
+  SELECT RAISE(ABORT, 'Bay restoration denied without closure authorization');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_events_valid_append
+BEFORE INSERT ON audit_events
+WHEN NEW.prev_hash != COALESCE((SELECT event_hash FROM audit_events ORDER BY seq DESC LIMIT 1),'GENESIS')
+  OR NEW.event_hash != sp_audit_hash(NEW.prev_hash,NEW.event_id,NEW.incident_id,NEW.event_type,NEW.from_state,NEW.to_state,NEW.actor_role,NEW.actor_name,NEW.payload_json,NEW.created_at)
+  OR (NEW.seq != -1 AND NEW.seq != COALESCE((SELECT MAX(seq) FROM audit_events),0)+1)
+BEGIN
+  SELECT RAISE(ABORT, 'Invalid audit append');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_incidents_no_replace
+BEFORE INSERT ON incidents
+WHEN EXISTS (SELECT 1 FROM incidents WHERE id=NEW.id OR code=NEW.code)
+BEGIN
+  SELECT RAISE(ABORT, 'Incident replacement prohibited');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_incidents_terminal_no_delete
+BEFORE DELETE ON incidents WHEN OLD.state='CLOSED'
+BEGIN
+  SELECT RAISE(ABORT, 'CLOSED incident is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_events_seq_guard
+AFTER INSERT ON audit_events
+WHEN NEW.seq <= 0 OR EXISTS (SELECT 1 FROM audit_events WHERE seq > NEW.seq)
+BEGIN
+  SELECT RAISE(ABORT, 'Audit sequence must append at the tail');
+END;

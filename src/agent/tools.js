@@ -10,8 +10,11 @@ import {
   generateId,
   refreshStationStatus,
   safeJsonParse,
+  withTransaction,
+  isClosureAuthorized,
 } from '../db/database.js';
-import { evaluateVerificationCheckRecord } from '../domain/closure-gate.js';
+import { evaluateVerificationCheckRecord, sameBayScope } from '../domain/closure-gate.js';
+import { evaluateScopedSafety } from '../domain/safety-gate.js';
 
 function round2(n) {
   return Math.round(n * 100) / 100;
@@ -123,22 +126,25 @@ function getApprovedChecksHandler(_db, input) {
   };
 }
 
-function recordCheckResultHandler(db, input) {
+function recordCheckResultHandler(db, input, {incidentId,actorRole}) {
   const { incident_id, check_id, outcome, actor_name, actor_role, note = null } = input;
   const checkDef = APPROVED_CHECK_MAP[check_id];
-  if (!checkDef) {
+  if (!Object.hasOwn(APPROVED_CHECK_MAP, check_id)) {
     const err = new Error(`Check ID "${check_id}" is not in the approved non-invasive catalog.`);
     err.code = 'UNAPPROVED_CHECK_ID';
     throw err;
   }
 
-  const incident = db.prepare('SELECT id FROM incidents WHERE id = ?').get(incident_id);
+  const incident = db.prepare('SELECT * FROM incidents WHERE id = ?').get(incident_id);
   if (!incident) {
     const err = new Error(`Incident not found: ${incident_id}`);
     err.code = 'INCIDENT_NOT_FOUND';
     throw err;
   }
 
+  if (incidentId!==incident.id || actorRole!==actor_role || !['partner','ops','technician'].includes(actorRole) || incident.safety_locked || !['GUIDED_CHECKS','VERIFYING'].includes(incident.state) || !checkDef.categories.includes(incident.category)) throw new Error('Guided check not permitted for incident state, safety or category');
+  const safety=evaluateScopedSafety(db,incident,{text:note||''});
+  if(safety.safetyLock||!safety.fresh) throw new Error('Current scoped safety evidence does not permit guided check');
   const nowIso = new Date().toISOString();
   const execId = generateId('chk');
   const evidenceId = generateId('ev');
@@ -188,17 +194,20 @@ function recordCheckResultHandler(db, input) {
   };
 }
 
-function updateBayAvailabilityHandler(db, input) {
+function updateBayAvailabilityHandler(db, input, { incidentId }) {
   const { station_id, bay_ids, status, reason, verification_passed } = input;
 
-  if (status === 'AVAILABLE' && verification_passed !== true) {
+  if (status === 'AVAILABLE' && !isClosureAuthorized(db, incidentId, station_id, bay_ids)) {
     const err = new Error(
-      'Refused to mark bay(s) AVAILABLE without verification_passed === true.'
+      'Refused to mark bay(s) AVAILABLE without trusted closure authorization.'
     );
     err.code = 'VERIFICATION_REQUIRED_FOR_AVAILABLE';
     throw err;
   }
 
+  const target=incidentId && db.prepare('SELECT * FROM incidents WHERE id=?').get(incidentId);
+  const normalized=bay_ids.map(x=>normalizeBayCode(station_id,x));
+  if (!target || target.station_id!==station_id || !normalized.every(x=>safeJsonParse(target.affected_bay_ids_json,[]).includes(x))) throw new Error('Bay update outside incident scope');
   const station = db.prepare('SELECT id FROM stations WHERE id = ?').get(station_id);
   if (!station) {
     const err = new Error(`Station not found: ${station_id}`);
@@ -208,6 +217,7 @@ function updateBayAvailabilityHandler(db, input) {
 
   const nowIso = new Date().toISOString();
   const updatedBays = [];
+  if (new Set(bay_ids.map(x=>normalizeBayCode(station_id,x))).size !== bay_ids.length) throw new Error('Duplicate bay identifiers');
   const selectBay = db.prepare(
     'SELECT * FROM bays WHERE station_id = ? AND (bay_code = ? OR id = ?)'
   );
@@ -428,7 +438,7 @@ function prepareTechnicianHandoffHandler(db, input) {
   };
 }
 
-function runHealthVerificationCheckHandler(db, input) {
+function runHealthVerificationCheckHandler(db, input, { incidentId, actorRole }) {
   const { incident_id, station_id, bay_ids, mode = 'AUTO' } = input;
   const incident = db.prepare('SELECT * FROM incidents WHERE id = ?').get(incident_id);
   if (!incident) {
@@ -437,6 +447,8 @@ function runHealthVerificationCheckHandler(db, input) {
     throw err;
   }
 
+  if (incidentId !== incident.id || incident.station_id !== station_id || !sameBayScope(incident.affected_bay_ids_json,bay_ids) || incident.state !== 'VERIFYING') throw new Error('Verification requires exact active incident and complete bay scope');
+  if (mode !== 'AUTO' && !['partner','ops','technician'].includes(actorRole)) throw new Error('Explicit simulation modes require a human operator context');
   const nowMs = Date.now();
   let observedAt = new Date(nowMs).toISOString();
   let expiresAt = new Date(nowMs + CONFIG.MAX_VERIFICATION_CHECK_AGE_MS).toISOString();
@@ -477,50 +489,16 @@ function runHealthVerificationCheckHandler(db, input) {
     tempC = 31.0;
     note = 'Simulated FORCE_STALE check (45 min old) — must be rejected by freshness gate.';
   } else {
-    // AUTO mode: base outcome on whether repair log exists & telemetry is healthy
-    const repairLog = db
-      .prepare(
-        `SELECT * FROM evidence WHERE incident_id = ? AND type = 'REPAIR_LOG' ORDER BY created_at DESC LIMIT 1`
-      )
-      .get(incident_id);
-    const telemetry = db
-      .prepare(
-        `SELECT * FROM telemetry_snapshots WHERE station_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1`
-      )
-      .get(station_id);
-
-    const hasBadTelemetry =
-      telemetry &&
-      (telemetry.pack_temp_c > CONFIG.MAX_SAFE_TEMP_C ||
-        telemetry.mains_voltage_v < CONFIG.MIN_SAFE_VOLTAGE_V ||
-        telemetry.mains_voltage_v > CONFIG.MAX_SAFE_VOLTAGE_V ||
-        telemetry.error_code === 'ERR_THERMAL_OVERLOAD' ||
-        telemetry.error_code === 'ERR_CC_CV_DROPOUT');
-
-    if (hasBadTelemetry) {
-      healthOk = telemetry.pack_temp_c > CONFIG.MAX_SAFE_TEMP_C ? 0 : 1;
-      chargeCycleOk = 0;
-      sohOk = 1;
-      voltageV = telemetry.output_voltage_v >= 40 && telemetry.output_voltage_v < 56 ? telemetry.output_voltage_v : 54.0;
-      currentA = telemetry.output_current_a > 0 && telemetry.output_current_a < 8 ? telemetry.output_current_a : 4.2;
-      tempC = telemetry.pack_temp_c > CONFIG.MAX_SAFE_TEMP_C ? telemetry.pack_temp_c : 36.8;
-      note = `AUTO simulated check reflected unhealthy telemetry (${telemetry.error_code || 'threshold breach'}).`;
-    } else if (!repairLog && incident.safety_locked) {
-      healthOk = 0;
-      chargeCycleOk = 0;
-      sohOk = 1;
-      voltageV = 52.5;
-      currentA = 2.0;
-      tempC = 46.2;
-      note = 'AUTO simulated check FAILED: safety-locked incident lacks technician repair log.';
+    const samples = bay_ids.map(bay => db.prepare('SELECT * FROM telemetry_snapshots WHERE station_id=? AND bay_code=? ORDER BY observed_at DESC,rowid DESC LIMIT 1').get(station_id,bay));
+    const safe = samples.every(t => t && computeTelemetryFreshness(t,nowMs).fresh && [t.pack_temp_c,t.mains_voltage_v,t.output_voltage_v,t.output_current_a].every(Number.isFinite) && t.pack_temp_c <= CONFIG.MAX_SAFE_TEMP_C && t.mains_voltage_v >= CONFIG.MIN_SAFE_VOLTAGE_V && t.mains_voltage_v <= CONFIG.MAX_SAFE_VOLTAGE_V && t.output_voltage_v >= CONFIG.MIN_PASSING_CHARGE_VOLTAGE_V && t.output_current_a >= CONFIG.MIN_PASSING_CHARGE_CURRENT_A && !t.error_code);
+    if (!safe) {
+      healthOk=0; chargeCycleOk=0; voltageV=0; currentA=0; tempC=0;
+      note='AUTO simulation cannot establish verification: missing, stale, mismatched or unhealthy scoped telemetry.';
     } else {
-      healthOk = 1;
-      chargeCycleOk = 1;
-      sohOk = 1;
-      voltageV = 58.1;
-      currentA = 14.1;
-      tempC = 31.5;
-      note = 'AUTO simulated health & charge-cycle check passed nominal thresholds.';
+      voltageV=Math.min(...samples.map(t=>t.output_voltage_v));
+      currentA=Math.min(...samples.map(t=>t.output_current_a));
+      tempC=Math.max(...samples.map(t=>t.pack_temp_c));
+      note='AUTO simulated measurement passed from fresh scoped telemetry.';
     }
   }
 
@@ -617,7 +595,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'update_bay_availability',
-    description: 'Update simulated bay status. Refuses AVAILABLE unless verification_passed === true.',
+    description: 'Update simulated bay status. AVAILABLE requires trusted closure authorization.',
     inputSchema: SCHEMAS.tools.update_bay_availability,
     sideEffect: 'WRITE_SIMULATED',
     handler: updateBayAvailabilityHandler,
@@ -651,7 +629,7 @@ const TOOL_MAP = Object.fromEntries(TOOL_DEFINITIONS.map((t) => [t.name, t]));
  * Invoke a bounded tool with strict input schema validation and mandatory
  * logging to tool_invocations (including validation failures).
  */
-export function invokeTool(db, { toolName, input, incidentId = null, agentRunId = null }) {
+export function invokeTool(db, { toolName, input, incidentId = null, agentRunId = null, actorRole = null }) {
   const startMs = Date.now();
   const createdAt = new Date(startMs).toISOString();
   const invocationId = generateId('ti');
@@ -665,8 +643,8 @@ export function invokeTool(db, { toolName, input, incidentId = null, agentRunId 
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         invocationId,
-        agentRunId || null,
-        incidentId || null,
+        agentRunId && db.prepare('SELECT id FROM agent_runs WHERE id=?').get(agentRunId) ? agentRunId : null,
+        incidentId && db.prepare('SELECT id FROM incidents WHERE id=?').get(incidentId) ? incidentId : null,
         String(toolName || 'unknown'),
         JSON.stringify(input ?? null),
         JSON.stringify(output ?? null),
@@ -675,12 +653,12 @@ export function invokeTool(db, { toolName, input, incidentId = null, agentRunId 
         durationMs,
         createdAt
       );
-    } catch {
-      // Do not hide primary tool failure if caller passed a non-existent FK in unit tests
+    } catch (err) {
+      if (validationOk) throw err;
     }
   };
 
-  const toolDef = TOOL_MAP[toolName];
+  const toolDef = typeof toolName === 'string' && Object.hasOwn(TOOL_MAP, toolName) ? TOOL_MAP[toolName] : null;
   if (!toolDef) {
     const error = `Unknown tool: ${toolName}`;
     logRow({ output: null, validationOk: false, errorMessage: error });
@@ -696,9 +674,11 @@ export function invokeTool(db, { toolName, input, incidentId = null, agentRunId 
   }
 
   try {
-    const output = toolDef.handler(db, input);
-    logRow({ output, validationOk: true, errorMessage: null });
-    return { ok: true, tool_name: toolName, output, validation_ok: true };
+    return withTransaction(db, () => {
+      const output = toolDef.handler(db, input, {incidentId,agentRunId,actorRole});
+      logRow({output,validationOk:true});
+      return {ok:true,tool_name:toolName,output,validation_ok:true};
+    });
   } catch (err) {
     const error = err?.message || 'Tool execution failed';
     logRow({ output: null, validationOk: false, errorMessage: error });

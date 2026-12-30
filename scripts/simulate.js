@@ -99,6 +99,7 @@ async function runSimulation() {
     assert.equal(blockedClose1.status, 409, 'INC-1001 should block closure before human confirmation');
 
     const agentConfirmAttempt = await apiJson(baseUrl, 'POST', '/api/incidents/INC-1001/confirm', {
+      verification_check_id: ver1.json.data.verification_check.id,
       confirmed_by: 'Agent Bot',
       role: 'agent',
       decision: 'APPROVE',
@@ -107,6 +108,7 @@ async function runSimulation() {
     assert.equal(agentConfirmAttempt.status, 400, 'Agent role must be rejected on human confirmation');
 
     const confirm1 = await apiJson(baseUrl, 'POST', '/api/incidents/INC-1001/confirm', {
+      verification_check_id: ver1.json.data.verification_check.id,
       confirmed_by: 'Rajesh Kumar',
       role: 'partner',
       decision: 'APPROVE',
@@ -218,6 +220,7 @@ async function runSimulation() {
     assert.equal(passVer3.status, 200, 'INC-1003 recovery verification failed');
 
     const confirm3 = await apiJson(baseUrl, 'POST', '/api/incidents/INC-1003/confirm', {
+      verification_check_id: passVer3.json.data.verification_check.id,
       confirmed_by: 'Arjun Mehta',
       role: 'technician',
       decision: 'APPROVE',

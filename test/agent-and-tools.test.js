@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TOOL_DEFINITIONS, invokeTool } from '../src/agent/tools.js';
 import { runTriageOrchestration } from '../src/agent/orchestrator.js';
-import { initDatabase } from '../src/db/database.js';
+import { initDatabase, appendAuditEvent } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 
 function createMemoryDb() {
@@ -74,7 +74,7 @@ describe('Bounded Agent Tools & Schema Enforcement', () => {
     }
   });
 
-  test('update_bay_availability refuses to restore bay to AVAILABLE without verification_passed: true', () => {
+  test('update_bay_availability refuses restoration even with a caller supplied verification flag', () => {
     const db = createMemoryDb();
     try {
       const withoutFlag = invokeTool(db, {
@@ -116,10 +116,10 @@ describe('Bounded Agent Tools & Schema Enforcement', () => {
           verification_passed: true,
         },
       });
-      assert.equal(withTrue.ok, true);
+      assert.equal(withTrue.ok, false);
 
       const restored = db.prepare("SELECT status FROM bays WHERE station_id = 'STN-NCR-01' AND bay_code = 'B2'").get();
-      assert.equal(restored.status, 'AVAILABLE');
+      assert.equal(restored.status, 'UNAVAILABLE');
     } finally {
       db.close();
     }
@@ -208,6 +208,7 @@ describe('Offline Deterministic Orchestrator', () => {
           '["amber_blink","no_current"]', 'partner', 'Neha Sharma', ?, ?)
       `).run(incId, nowIso, nowIso);
 
+      appendAuditEvent(db,{incidentId:incId,eventType:'INCIDENT_CREATED',fromState:null,toState:'REPORTED',actorRole:'partner',actorName:'Synthetic fixture',createdAt:nowIso});
       const result = await runTriageOrchestration(db, incId);
       assert.equal(result.incident_id, incId);
       assert.equal(result.engine, 'deterministic-fallback');
@@ -240,6 +241,7 @@ describe('Offline Deterministic Orchestrator', () => {
           '["burnt_odor","smoke"]', 'partner', 'Rohan Verma', ?, ?)
       `).run(incId, nowIso, nowIso);
 
+      appendAuditEvent(db,{incidentId:incId,eventType:'INCIDENT_CREATED',fromState:null,toState:'REPORTED',actorRole:'partner',actorName:'Synthetic fixture',createdAt:nowIso});
       const result = await runTriageOrchestration(db, incId);
       assert.equal(result.incident_id, incId);
       assert.equal(result.engine, 'deterministic-fallback');

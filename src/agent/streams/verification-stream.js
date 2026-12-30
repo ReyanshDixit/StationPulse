@@ -37,6 +37,7 @@ export function runVerificationStreamCore(
     },
     incidentId: incident.id,
     agentRunId,
+    actorRole,
   });
 
   if (!toolRes.ok) {

@@ -356,7 +356,7 @@ describe('Verification & Closure Gates', () => {
       insertVer({ ageMin: 2 });
       db.prepare(`
         INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at)
-        VALUES ('ev_cg_rep_ok', ?, 'REPAIR_LOG', 'technician', 'Arjun Mehta', 'Repair before check', '{}', ?)
+        VALUES ('ev_cg_rep_ok', ?, 'REPAIR_LOG', 'technician', 'Arjun Mehta', 'Repair before check', '{"phase":"COMPLETED","ready_for_verification":true,"affected_bay_ids":["B1"]}', ?)
       `).run(incId, isoMinutesAgo(10, nowMs));
       insertConfirm({ role: 'partner', decision: 'APPROVE', attestation: 1 });
       res = evaluateClosureGate(db, inc, { nowMs });

@@ -72,7 +72,7 @@ SQLite Database (node:sqlite) + Append-Only Triggers + SHA-256 Hash Chain
 
 ## Incident State Machine
 
-Every transition is validated outside the LLM via `assertTransition()` in [`src/shared/state-machine.js`](src/shared/state-machine.js). `CLOSED` is strictly terminal (reopen prohibited).
+Every transition is validated outside the LLM via `assertTransition()` in [`src/shared/state-machine.js`](src/shared/state-machine.js). `CLOSED` is strictly terminal (reopen prohibited). Database state and restoration guards reject illegal direct updates. The hash chain and semantic replay are verified separately; an old database with invalid history is not silently repaired.
 
 ```mermaid
 stateDiagram-v2
@@ -135,7 +135,7 @@ All agent tool calls pass through `invokeTool()` with zero-dependency strict JSO
 | `read_station_telemetry` | `READ` | Reads latest simulated snapshot & flags staleness (`> 10 min`). |
 | `get_approved_checks` | `READ` | Returns only non-invasive checks from `APPROVED_CHECKS` for the fault category. |
 | `record_check_result` | `WRITE_SIMULATED` | Rejects unknown check IDs and non-human actor roles. |
-| `update_bay_availability` | `WRITE_SIMULATED` | **Refuses** to restore any bay to `AVAILABLE` unless `verification_passed: true`. |
+| `update_bay_availability` | `WRITE_SIMULATED` | Restores a bay only inside a verified and human-confirmed atomic closure; a caller-supplied boolean is not proof. |
 | `find_driver_alternatives` | `READ` | Excludes origin station, counts `READY` batteries, surfaces telemetry freshness. |
 | `prepare_technician_handoff` | `WRITE_SIMULATED` | **Always** creates `status: 'DRAFT'` — never auto-dispatches. |
 | `run_health_verification_check` | `WRITE_SIMULATED` | Executes simulated verification (`AUTO`, `FORCE_PASS`, `FORCE_FAIL`, `FORCE_STALE`). |
@@ -160,8 +160,8 @@ npm run dev
 # 3. Seed database (idempotent)
 npm run seed
 
-# 4. Reset database and re-seed the 3 demo scenarios
-npm run reset
+# 4. Start a fresh simulation generation (existing history is preserved)
+STATIONPULSE_DB_PATH="./data/demo-$(date +%s).db" npm run seed
 
 # 5. Run the standalone end-to-end CLI simulation (isolated temp DB)
 npm run simulate
@@ -191,7 +191,7 @@ Backup healthy stations **`STN-NCR-04`** (Mayur Vihar Phase 1) and **`STN-NCR-05
 ## 3-Minute Judge Demo Script
 
 1. **Reset & Open Dashboard (0:00 – 0:25)**  
-   Run `npm run reset && npm start` and open `http://127.0.0.1:3000`. Point out the **Simulation Mode** banner, KPIs (3 active incidents, 1 critical escalated, unavailable bays, simulated swaps/hr impacted), and **Audit Chain: VALID**.
+   Run `export STATIONPULSE_DB_PATH="./data/demo-$(date +%s).db"; npm run seed && npm start` and open `http://127.0.0.1:3000`. Point out the **Simulation Mode** banner, KPIs (3 active incidents, 1 critical escalated, unavailable bays, simulated swaps/hr impacted), and **Audit Chain: VALID**.
 
 2. **Safety Escalation & No Auto-Dispatch — `INC-1002` (0:25 – 1:00)**  
    Switch to **Ops** view and open `INC-1002` (Indirapuram Plaza). Highlight:
@@ -217,6 +217,8 @@ Backup healthy stations **`STN-NCR-04`** (Mayur Vihar Phase 1) and **`STN-NCR-05
 ---
 
 ## Assumptions & Limitations
+
+- **Audit-safe reset:** In-place reset is intentionally refused. Use a new `STATIONPULSE_DB_PATH` for a fresh simulated generation; the existing history is preserved. Browser reset UX and a richer local generation selector remain future integration work.
 
 - **Single-process SQLite storage**: Intended for hackathon prototyping and local evaluation via Node 22 built-in `node:sqlite`.
 - **Simulated telemetry & verification checks**: `AUTO`, `FORCE_PASS`, `FORCE_FAIL`, and `FORCE_STALE` simulate station charger readings and do not interface with CAN bus, OCPP, or hardware BMS units.

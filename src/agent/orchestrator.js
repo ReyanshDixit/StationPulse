@@ -5,7 +5,7 @@
  * and append-only hash-chained audit logging.
  */
 
-import { generateId, appendAuditEvent } from '../db/database.js';
+import { generateId, appendAuditEvent, withTransaction, verifyAuditChain, verifyAuditHistory, safeJsonParse } from '../db/database.js';
 import { canTransition, assertTransition } from '../shared/state-machine.js';
 import { shouldEscalate } from '../domain/safety-gate.js';
 import { runTriageStream } from './streams/triage-stream.js';
@@ -33,11 +33,14 @@ export async function runTriageOrchestration(
   incidentId,
   { actorRole = 'agent', actorName = 'StationPulse Orchestrator' } = {}
 ) {
+  if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw Object.assign(new Error('Audit integrity or semantic history check failed'),{statusCode:409,code:'AUDIT_CHAIN_INVALID'});
   let incident = loadIncidentOrThrow(db, incidentId);
+  if (incident.state === 'CLOSED') throw Object.assign(new Error('Incident is terminal'),{statusCode:409,code:'TERMINAL_STATE'});
   const nowIso = new Date().toISOString();
 
   // Move REPORTED / NEEDS_INFO -> TRIAGING when permitted
   if (incident.state === 'REPORTED' || incident.state === 'NEEDS_INFO') {
+    withTransaction(db,()=>{
     assertTransition(incident.state, 'TRIAGING', 'start triage orchestration');
     const prevState = incident.state;
     db.prepare(
@@ -57,12 +60,16 @@ export async function runTriageOrchestration(
       createdAt: nowIso,
     });
 
+    });
     incident = loadIncidentOrThrow(db, incidentId);
   }
 
   // 1. Triage stream
   const triage = await runTriageStream(db, incident);
-  const safetyResult = triage.safety_result;
+  return withTransaction(db,()=>{
+  const current=loadIncidentOrThrow(db,incidentId);
+  if (JSON.stringify(current)!==JSON.stringify(incident) || !verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw Object.assign(new Error('Incident revision or audit changed during triage'),{statusCode:409,code:'STALE_TRIAGE'});
+  const safetyResult = incident.safety_locked ? {hasHazard:true,safetyLock:true,flags:[...safeJsonParse(incident.safety_flags_json,[]),...triage.safety_result.flags]} : triage.safety_result;
   const telemetryData = triage.telemetry_result;
   const telemetry = telemetryData?.telemetry || null;
   const telemetryFresh = Boolean(telemetryData?.fresh);
@@ -194,7 +201,7 @@ export async function runTriageOrchestration(
     JSON.stringify(triage.output.likely_causes),
     triage.output.confidence,
     JSON.stringify(triage.output.missing_info_questions),
-    JSON.stringify(triage.output.recommended_check_ids),
+    JSON.stringify(safetyResult.safetyLock ? [] : triage.output.recommended_check_ids),
     JSON.stringify(safetyResult.flags),
     safetyLockedFlag,
     driverImpact.affected_capacity_slots,
@@ -232,6 +239,7 @@ export async function runTriageOrchestration(
     next_state: finalState,
     safety_result: safetyResult,
   };
+  });
 }
 
 /**

@@ -5,11 +5,14 @@ import {
   refreshStationStatus,
   safeJsonParse,
   verifyAuditChain,
+  verifyAuditHistory,
+  withTransaction,
+  withAuthorizedClosure,
 } from '../db/database.js';
 import { APPROVED_CHECKS, APPROVED_CHECK_MAP } from '../shared/catalog.js';
 import { assertValid, HUMAN_ROLES, SCHEMAS } from '../shared/schemas.js';
 import { ALLOWED_TRANSITIONS, assertTransition, canTransition } from '../shared/state-machine.js';
-import { detectHazards } from '../domain/safety-gate.js';
+import { detectHazards, evaluateScopedSafety } from '../domain/safety-gate.js';
 import { evaluateClosureGate, evaluateVerificationCheckRecord, evaluateVerificationGate } from '../domain/closure-gate.js';
 import { invokeTool } from '../agent/tools.js';
 import {
@@ -253,6 +256,13 @@ function mergeSafetyFlags(existingFlags, newFlags) {
 }
 
 function applySafetyLockAndEscalate(db, row, flags, actorRole, actorName, reasonText) {
+  if (row.state === 'VERIFIED') {
+    const time=new Date().toISOString();
+    assertTransition(row.state,'IN_REPAIR');
+    db.prepare("UPDATE incidents SET state='IN_REPAIR',updated_at=? WHERE id=?").run(time,row.id);
+    appendAuditEvent(db,{incidentId:row.id,eventType:'STATE_CHANGED',fromState:'VERIFIED',toState:'IN_REPAIR',actorRole,actorName,payload:{reason:'New hazard invalidates verification'},createdAt:time});
+    row=db.prepare('SELECT * FROM incidents WHERE id=?').get(row.id);
+  }
   const nowIso = new Date().toISOString();
   const affectedBayIds = safeJsonParse(row.affected_bay_ids_json, []);
   const existingFlags = safeJsonParse(row.safety_flags_json, []);
@@ -273,7 +283,7 @@ function applySafetyLockAndEscalate(db, row, flags, actorRole, actorName, reason
   `).run(nextState, JSON.stringify(mergedFlags), nowIso, row.id);
 
   if (affectedBayIds.length > 0) {
-    invokeTool(db, {
+    const lockResult=invokeTool(db, {
       toolName: 'update_bay_availability',
       incidentId: row.id,
       input: {
@@ -283,6 +293,7 @@ function applySafetyLockAndEscalate(db, row, flags, actorRole, actorName, reason
         reason: `Safety lock: ${flags.map((f) => f.code).join(', ')}`,
       },
     });
+    if (!lockResult.ok) throw new Error('Safety lock bay update failed');
   }
 
   db.prepare(`
@@ -523,7 +534,7 @@ export function getIncidentBundle(db, idOrCode, { nowMs = Date.now() } = {}) {
   }));
 
   const verificationChecks = db
-    .prepare('SELECT * FROM verification_checks WHERE incident_id = ? ORDER BY observed_at DESC, rowid DESC')
+    .prepare('SELECT * FROM verification_checks WHERE incident_id = ? ORDER BY rowid DESC')
     .all(row.id)
     .map((v) => hydrateVerificationCheck(v, nowMs));
 
@@ -584,6 +595,7 @@ export function getIncidentBundle(db, idOrCode, { nowMs = Date.now() } = {}) {
 
 export async function createIncident(db, payload) {
   assertValid(SCHEMAS.createIncident, payload, 'createIncident');
+  if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed');
 
   const station = db.prepare('SELECT * FROM stations WHERE id = ?').get(payload.station_id);
   if (!station) {
@@ -591,6 +603,7 @@ export async function createIncident(db, payload) {
   }
 
   const bayIds = [...new Set(payload.affected_bay_ids.map((b) => b.trim()).filter(Boolean))];
+  if (!bayIds.length || bayIds.length!==payload.affected_bay_ids.length) throw createHttpError(400,'INVALID_BAY','Empty or duplicate bay identifiers');
   const stationBays = db
     .prepare('SELECT bay_code FROM bays WHERE station_id = ?')
     .all(station.id)
@@ -625,11 +638,11 @@ export async function createIncident(db, payload) {
       return candBays.some((b) => baySet.has(b));
     });
 
-    if (duplicate) {
-      db.prepare('UPDATE incidents SET duplicate_count = duplicate_count + 1, updated_at = ? WHERE id = ?').run(
-        nowIso,
-        duplicate.id,
-      );
+    if (duplicate) return withTransaction(db, () => {
+      const existing=safeJsonParse(duplicate.affected_bay_ids_json,[]);
+      const union=[...new Set([...existing,...bayIds])];
+      const expanded=union.filter(b=>!existing.includes(b));
+      db.prepare('UPDATE incidents SET duplicate_count=duplicate_count+1,affected_bay_ids_json=?,affected_capacity_slots=?,updated_at=? WHERE id=?').run(JSON.stringify(union),computeAffectedCapacitySlots(db,station.id,union),nowIso,duplicate.id);
       db.prepare(`
         INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at)
         VALUES (?, ?, 'DUPLICATE_REPORT', ?, ?, ?, ?, ?)
@@ -665,9 +678,21 @@ export async function createIncident(db, payload) {
         createdAt: nowIso,
       });
 
+      let current=db.prepare('SELECT * FROM incidents WHERE id=?').get(duplicate.id);
+      const hazards=detectHazards({text:payload.title+' '+payload.description,symptoms:payload.symptoms||[],telemetry:getLatestTelemetryForStation(db,station.id)});
+      if (hazards.safetyLock || current.safety_locked) {
+        applySafetyLockAndEscalate(db,current,hazards.flags,payload.reporter_role,payload.reporter_name,'Hazard or active safety lock in duplicate report');
+      } else if (expanded.length) {
+        if (current.state==='VERIFIED') {
+          db.prepare("UPDATE incidents SET state='IN_REPAIR',updated_at=? WHERE id=?").run(nowIso,current.id);
+          appendAuditEvent(db,{incidentId:current.id,eventType:'STATE_CHANGED',fromState:'VERIFIED',toState:'IN_REPAIR',actorRole:payload.reporter_role,actorName:payload.reporter_name,payload:{reason:'Affected bay scope expanded'},createdAt:nowIso});
+        }
+        const changed=invokeTool(db,{toolName:'update_bay_availability',incidentId:current.id,input:{station_id:station.id,bay_ids:expanded,status:'UNAVAILABLE',reason:'Expanded duplicate incident scope'}});
+        if (!changed.ok) throw new Error('Duplicate bay isolation failed');
+      }
       const updated = db.prepare('SELECT * FROM incidents WHERE id = ?').get(duplicate.id);
       return { duplicate: true, incident: hydrateIncident(updated) };
-    }
+    });
   }
 
   const id = generateId('inc');
@@ -676,6 +701,7 @@ export async function createIncident(db, payload) {
   const symptoms = payload.symptoms || [];
   const affectedCapacitySlots = computeAffectedCapacitySlots(db, station.id, bayIds);
 
+  withTransaction(db,()=>{
   db.prepare(`
     INSERT INTO incidents (
       id, code, station_id, affected_bay_ids_json, category, severity, state,
@@ -736,6 +762,8 @@ export async function createIncident(db, payload) {
     createdAt: nowIso,
   });
 
+  });
+
   const orchestration = await runTriageOrchestration(db, id, {
     actorRole: 'agent',
     actorName: 'StationPulse Orchestrator',
@@ -751,6 +779,7 @@ export async function createIncident(db, payload) {
 
 export async function submitInfo(db, idOrCode, payload) {
   assertValid(SCHEMAS.submitInfo, payload, 'submitInfo');
+  if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed');
   const row = findIncidentRow(db, idOrCode);
   if (row.state === 'CLOSED') {
     throw createHttpError(409, 'TERMINAL_STATE', 'Cannot submit info for a CLOSED incident.');
@@ -765,6 +794,7 @@ export async function submitInfo(db, idOrCode, payload) {
     : 'Partner submitted follow-up info update.';
   const combinedText = answerPairs.join(' ');
 
+  const {hazardResult,handoff,shouldRetriage}=withTransaction(db,()=>{
   db.prepare(`
     INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at)
     VALUES (?, ?, 'PARTNER_INFO', ?, ?, ?, ?, ?)
@@ -798,8 +828,8 @@ export async function submitInfo(db, idOrCode, payload) {
     telemetry: latestTelemetry,
   });
 
-  let orchestration = null;
-  let handoff = null;
+  let shouldRetriage=false;
+  let handoff=null;
 
   if (hazardResult.hasHazard && hazardResult.safetyLock) {
     handoff = applySafetyLockAndEscalate(
@@ -823,11 +853,12 @@ export async function submitInfo(db, idOrCode, payload) {
       payload: { reason: 'Partner submitted missing diagnostic details' },
       createdAt: nowIso,
     });
-    orchestration = await runTriageOrchestration(db, row.id, {
-      actorRole: 'agent',
-      actorName: 'StationPulse Orchestrator',
-    });
+    shouldRetriage=true;
   }
+
+  return {hazardResult,handoff,shouldRetriage};
+  });
+  const orchestration=shouldRetriage ? await runTriageOrchestration(db,row.id,{actorRole:'agent',actorName:'StationPulse Orchestrator'}):null;
 
   const updated = db.prepare('SELECT * FROM incidents WHERE id = ?').get(row.id);
   return {
@@ -838,11 +869,17 @@ export async function submitInfo(db, idOrCode, payload) {
   };
 }
 
-export function executeCheck(db, idOrCode, payload) {
+export function executeCheck(db,idOrCode,payload) {
+  const result=withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return executeCheckInternal(db,idOrCode,payload); });
+  if(result.safety_denial) throw createHttpError(409,'SAFETY_LOCKED','New critical hazard locked the incident before guided check');
+  return result;
+}
+
+function executeCheckInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.executeCheck, payload, 'executeCheck');
 
   const checkDef = APPROVED_CHECK_MAP[payload.check_id];
-  if (!checkDef) {
+  if (!Object.hasOwn(APPROVED_CHECK_MAP, payload.check_id)) {
     throw createHttpError(
       400,
       'UNAPPROVED_CHECK',
@@ -864,6 +901,10 @@ export function executeCheck(db, idOrCode, payload) {
     );
   }
 
+  if (!checkDef.categories.includes(row.category) || !['GUIDED_CHECKS','VERIFYING'].includes(row.state)) throw createHttpError(409,'CHECK_SCOPE_DENIED','Check is not applicable to incident category or state');
+  const safety=evaluateScopedSafety(db,row,{text:payload.note||''});
+  if(safety.safetyLock){applySafetyLockAndEscalate(db,row,safety.flags,payload.actor_role,payload.actor_name,'Critical hazard detected before guided check');return {safety_denial:true};}
+  if(!safety.fresh) throw createHttpError(409,'TELEMETRY_NOT_FRESH','Fresh scoped telemetry is required before guided checks');
   const nowIso = new Date().toISOString();
   const checkExecId = generateId('chk');
 
@@ -990,7 +1031,11 @@ export function executeCheck(db, idOrCode, payload) {
   };
 }
 
-export function escalateIncident(db, idOrCode, payload) {
+export function escalateIncident(db,idOrCode,payload) {
+  return withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return escalateIncidentInternal(db,idOrCode,payload); });
+}
+
+function escalateIncidentInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.escalateIncident, payload, 'escalateIncident');
   const row = findIncidentRow(db, idOrCode);
   if (row.state === 'CLOSED') {
@@ -1134,7 +1179,11 @@ export function escalateIncident(db, idOrCode, payload) {
   };
 }
 
-export function assignTechnician(db, idOrCode, payload) {
+export function assignTechnician(db,idOrCode,payload) {
+  return withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return assignTechnicianInternal(db,idOrCode,payload); });
+}
+
+function assignTechnicianInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.assignTechnician, payload, 'assignTechnician');
   if (payload.assigned_by_role !== 'ops') {
     throw createHttpError(403, 'FORBIDDEN_ROLE', 'Only human ops operators may assign technicians.');
@@ -1227,7 +1276,11 @@ export function assignTechnician(db, idOrCode, payload) {
   return { incident: hydrateIncident(updated), handoff };
 }
 
-export function startRepair(db, idOrCode, payload) {
+export function startRepair(db,idOrCode,payload) {
+  return withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return startRepairInternal(db,idOrCode,payload); });
+}
+
+function startRepairInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.startRepair, payload, 'startRepair');
   const row = findIncidentRow(db, idOrCode);
   assertTransition(row.state, 'IN_REPAIR', 'startRepair');
@@ -1274,7 +1327,11 @@ export function startRepair(db, idOrCode, payload) {
   return { incident: hydrateIncident(updated), handoff };
 }
 
-export function recordRepairEvidence(db, idOrCode, payload) {
+export function recordRepairEvidence(db,idOrCode,payload) {
+  return withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return recordRepairEvidenceInternal(db,idOrCode,payload); });
+}
+
+function recordRepairEvidenceInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.recordRepairEvidence, payload, 'recordRepairEvidence');
   const row = findIncidentRow(db, idOrCode);
   if (row.state === 'CLOSED') {
@@ -1289,6 +1346,10 @@ export function recordRepairEvidence(db, idOrCode, payload) {
     nextState = 'VERIFYING';
   }
 
+  if (row.safety_locked && payload.ready_for_verification === true) {
+    const assigned=row.active_handoff_id && db.prepare('SELECT assigned_tech_name FROM handoffs WHERE id=? AND incident_id=?').get(row.active_handoff_id,row.id);
+    if (payload.actor_role!=='technician' || !assigned?.assigned_tech_name || payload.actor_name!==assigned.assigned_tech_name) throw createHttpError(409,'TECHNICIAN_EVIDENCE_REQUIRED','Assigned technician completion required');
+  }
   const evId = generateId('ev');
   db.prepare(`
     INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at)
@@ -1303,6 +1364,8 @@ export function recordRepairEvidence(db, idOrCode, payload) {
       parts_replaced: payload.parts_replaced || [],
       photo_ref: payload.photo_ref || null,
       ready_for_verification: Boolean(payload.ready_for_verification),
+      phase: payload.ready_for_verification === true ? 'COMPLETED' : 'IN_PROGRESS',
+      affected_bay_ids: safeJsonParse(row.affected_bay_ids_json,[]),
     }),
     nowIso,
   );
@@ -1330,7 +1393,11 @@ export function recordRepairEvidence(db, idOrCode, payload) {
   return { evidence, incident: hydrateIncident(updated) };
 }
 
-export function runVerification(db, idOrCode, payload) {
+export function runVerification(db,idOrCode,payload) {
+  return withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return runVerificationInternal(db,idOrCode,payload); });
+}
+
+function runVerificationInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.runVerification, payload, 'runVerification');
   const row = findIncidentRow(db, idOrCode);
   if (row.state === 'CLOSED') {
@@ -1420,7 +1487,11 @@ export function runVerification(db, idOrCode, payload) {
   };
 }
 
-export function confirmClosure(db, idOrCode, payload) {
+export function confirmClosure(db,idOrCode,payload) {
+  return withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return confirmClosureInternal(db,idOrCode,payload); });
+}
+
+function confirmClosureInternal(db, idOrCode, payload) {
   assertValid(SCHEMAS.confirmClosure, payload, 'confirmClosure');
   if (payload.role === 'agent' || !HUMAN_ROLES.includes(payload.role)) {
     throw createHttpError(
@@ -1449,14 +1520,9 @@ export function confirmClosure(db, idOrCode, payload) {
     );
   }
 
-  const latestPassingCheck = db
-    .prepare(`
-      SELECT id FROM verification_checks
-      WHERE incident_id = ? AND result = 'PASS'
-      ORDER BY observed_at DESC, rowid DESC
-      LIMIT 1
-    `)
-    .get(row.id);
+  const verificationGate=evaluateVerificationGate(db,row);
+  const latestPassingCheck=verificationGate.latest_check;
+  if (!latestPassingCheck || latestPassingCheck.id !== payload.verification_check_id || (payload.decision==='APPROVE' && !verificationGate.allowed)) throw createHttpError(409,'STALE_CONFIRMATION','Review the exact current valid verification check before confirming');
 
   const nowIso = new Date().toISOString();
   const confirmationId = generateId('cnf');
@@ -1548,6 +1614,7 @@ export function closeIncident(db, idOrCode, payload) {
     );
   }
 
+  return withAuthorizedClosure(db,row.id,() => {
   assertTransition(row.state, 'CLOSED', 'closure gate passed');
 
   const nowIso = new Date().toISOString();
@@ -1581,8 +1648,7 @@ export function closeIncident(db, idOrCode, payload) {
       },
     });
     if (!toolRes?.ok) {
-      // Refresh station status defensively in case tool returned unexpected error
-      refreshStationStatus(db, row.station_id, nowIso);
+      throw createHttpError(409,'RESTORE_FAILED','Atomic simulated bay restoration failed');
     }
   }
 
@@ -1616,6 +1682,7 @@ export function closeIncident(db, idOrCode, payload) {
     closure_gate: gate,
     sim_time_to_restore_min: simTtrMin,
   };
+  });
 }
 
 export function listAuditEvents(db, { incidentId = null, limit = 100 } = {}) {

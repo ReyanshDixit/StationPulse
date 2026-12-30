@@ -1,7 +1,5 @@
-import fs from 'node:fs';
 import { CONFIG } from '../config.js';
-import { verifyAuditChain } from '../db/database.js';
-import { seedDatabase } from '../db/seed.js';
+import { verifyAuditChain, verifyAuditHistory } from '../db/database.js';
 import { APPROVED_CHECKS, CATEGORY_LABELS } from '../shared/catalog.js';
 import { ALLOWED_TRANSITIONS, INCIDENT_STATES, STATE_LABELS } from '../shared/state-machine.js';
 import {
@@ -95,33 +93,10 @@ function safeDecode(segment) {
   }
 }
 
-function resetAndReseedDatabase(db) {
-  const schemaSql = fs.readFileSync(CONFIG.SCHEMA_PATH, 'utf8');
-  db.exec('PRAGMA foreign_keys = OFF;');
-  db.exec('DROP TRIGGER IF EXISTS trg_audit_events_no_update;');
-  db.exec('DROP TRIGGER IF EXISTS trg_audit_events_no_delete;');
-  const tables = [
-    'tool_invocations',
-    'agent_runs',
-    'handoffs',
-    'human_confirmations',
-    'verification_checks',
-    'check_executions',
-    'evidence',
-    'audit_events',
-    'incidents',
-    'telemetry_snapshots',
-    'batteries',
-    'bays',
-    'stations',
-  ];
-  for (const table of tables) {
-    db.exec(`DELETE FROM ${table};`);
-  }
-  db.exec("DELETE FROM sqlite_sequence WHERE name = 'audit_events';");
-  db.exec(schemaSql);
-  db.exec('PRAGMA foreign_keys = ON;');
-  return seedDatabase(db, { skipIfPopulated: false });
+function auditStatus(db) {
+  const integrity=verifyAuditChain(db);
+  const semantic=verifyAuditHistory(db);
+  return {...integrity,valid:integrity.valid && semantic.valid,hash_valid:integrity.valid,semantic_history:semantic,...(!semantic.valid && integrity.valid ? {reason:semantic.reason} : {})};
 }
 
 function activeEngineName() {
@@ -141,7 +116,7 @@ export async function handleApiRequest(req, res, { db, url }) {
         status: 'ok',
         mode: 'simulation',
         engine: activeEngineName(),
-        audit_chain: verifyAuditChain(db),
+        audit_chain: auditStatus(db),
       });
     }
 
@@ -264,17 +239,12 @@ export async function handleApiRequest(req, res, { db, url }) {
     }
 
     if (method === 'GET' && pathname === '/api/audit/verify') {
-      return sendOk(res, verifyAuditChain(db));
+      return sendOk(res, auditStatus(db));
     }
 
     // Demo reset
     if (method === 'POST' && pathname === '/api/demo/reset') {
-      const seedResult = resetAndReseedDatabase(db);
-      return sendOk(res, {
-        reset: true,
-        ...seedResult,
-        audit_chain: verifyAuditChain(db),
-      });
+      throw createHttpError(409, 'RESET_REQUIRES_NEW_GENERATION', 'In-place reset would erase audit history. Start a new isolated simulation database.');
     }
 
     throw createHttpError(404, 'ROUTE_NOT_FOUND', `API endpoint not found: ${method} ${pathname}`);
