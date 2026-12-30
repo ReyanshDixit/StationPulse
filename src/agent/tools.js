@@ -769,15 +769,20 @@ function inspectJson(value, maxNodes = 12000) {
 export function containsCredentialText(value) {
   const inspection=inspectJson(value);
   if (!inspection.valid) return true;
-  const scan=(v)=>{
-    if (typeof v==='string') {
-      const normalized=v.normalize('NFKC').replace(/[​-‏‪-‮⁠-⁯﻿]/gu,'');
-      return /\b(?:api[-_\s]?key|secret|password|access[-_\s]?token|authorization|credential)\s*[:=]\s*\S+/i.test(normalized) ||
-        /\bbearer\s+[a-z0-9._~+/=-]{6,}/i.test(normalized) ||
-        /\b(?:sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|AIza[a-z0-9_-]{20,})\b/i.test(normalized) ||
-        /-----BEGIN [A-Z ]*PRIVATE KEY-----/i.test(normalized);
-    }
-    return v!==null && typeof v==='object' && Object.values(v).some(scan);
+  const normalize=text=>text.normalize('NFKC').replace(/[​-‏‪-‮⁠-⁯﻿]/gu,'');
+  const sensitiveField=/^(?:api[-_\s]?key|secret|password|access[-_\s]?token|refresh[-_\s]?token|client[-_\s]?secret|private[-_\s]?key|token|authorization|credential)$/i;
+  const scanText=text=>{
+    const normalized=normalize(text);
+    return /\b(?:api[-_\s]?key|secret|password|access[-_\s]?token|authorization|credential)\s*[:=]\s*\S+/i.test(normalized) ||
+      /\bbearer\s+[a-z0-9._~+/=-]{6,}/i.test(normalized) ||
+      /\b(?:sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|AIza[a-z0-9_-]{20,})\b/i.test(normalized) ||
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----/i.test(normalized);
+  };
+  const nonempty=v=>v!==null&&(typeof v==='string'?normalize(v).trim().length>0:typeof v==='object'?Object.keys(v).length>0:true);
+  const scan=v=>{
+    if (typeof v==='string') return scanText(v);
+    return v!==null && typeof v==='object' && Object.entries(v).some(([key,child])=>
+      scanText(key)||(sensitiveField.test(normalize(key).trim())&&nonempty(child))||scan(child));
   };
   return scan(inspection.value);
 }

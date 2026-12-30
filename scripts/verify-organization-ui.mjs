@@ -91,6 +91,10 @@ try {
     await login('fixture-ops',randomBytes(24).toString('hex'));
     await waitFor(()=>evaluate(`document.querySelector('#auth-status')?.textContent.includes('not confirmed')`),'invalid login');
     await expectLocked();
+    await evaluate(`(()=>{const original=window.fetch.bind(window);window.fetch=async(path,opts)=>{if(path==='/api/auth/session'){window.fetch=original;const response=await original('/api/auth/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'fixture-driver',password:${JSON.stringify(password)}})});if(!response.ok)throw Error('Synthetic login rotation failed');}return original(path,opts);};return true;})()`);
+    await login('fixture-ops');
+    await waitFor(()=>evaluate(`document.querySelector('#auth-status')?.textContent.includes('not confirmed')`),'login confirmation identity mismatch');
+    await expectLocked();
     await login('fixture-ops');
     await expectRole('ops','fixture-ops','Operations Recovery Control');
     await screenshot(`organization-ops-${width}.png`);
@@ -100,6 +104,15 @@ try {
     if(!rotated)throw Error('Synthetic concurrent account rotation failed');
     await click('#ops-refresh-btn');await expectLocked();
     await waitFor(()=>evaluate(`document.querySelector('#auth-status')?.textContent.includes('account changed')`),'stale principal lock');
+    await login('fixture-ops');
+    await expectRole('ops','fixture-ops','Operations Recovery Control');
+    const focusRotation=await evaluate(`fetch('/api/auth/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'fixture-driver',password:${JSON.stringify(password)}})}).then(r=>r.ok)`);
+    if(!focusRotation)throw Error('Synthetic focus account rotation failed');
+    await evaluate(`window.dispatchEvent(new Event('focus'))`);await expectLocked();
+    await waitFor(()=>evaluate(`document.querySelector('#auth-status')?.textContent.includes('account changed')`),'focus principal lock');
+    await evaluate(`window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
+    await waitFor(()=>evaluate(`document.querySelector('#auth-status')?.textContent.includes('account changed')`),'persisted page principal lock');
+    await expectLocked();
     await login('fixture-ops');
     await expectRole('ops','fixture-ops','Operations Recovery Control');
     await click('[data-open-incident="inc_seed_1002"]');await element('#det-assign-form');
@@ -120,7 +133,7 @@ try {
     await waitFor(()=>evaluate(`location.hash==='#driver'&&document.querySelector('#app-view')?.getAttribute('aria-busy')==='false'`),'driver incident route enforcement');
     await click('#sign-out-btn');await expectLocked();
     if(auth.snapshot().sessions!==0||!verifyAuditChain(db).valid||!verifyAuditHistory(db).valid)throw Error('Final session or audit checks failed');
-    console.log(`ORGANIZATION_UI PASS width=${width} unauthorized, invalid login, stale-principal lock, actor-bound assignment, role hash restriction, unassigned technician denial, expired session, driver restriction, logout, audit.`);
+    console.log(`ORGANIZATION_UI PASS width=${width} unauthorized, invalid login, login-confirmation and focus-principal lock, stale-principal request lock, actor-bound assignment, role hash restriction, unassigned technician denial, expired session, driver restriction, logout, audit.`);
   }
   if(exceptions.length||requestedPaths.some(item=>!origins.has(item.origin)))throw Error('Browser exception or unexpected external request');
   console.log('ORGANIZATION_UI_EVIDENCE',folder);

@@ -29,7 +29,9 @@ function readConfiguration(file) {
       total += count;
     }
     if (total > limit) throw new Error();
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, total));
+    const finalStat = fs.fstatSync(fd);
+    if (!finalStat.isFile() || finalStat.nlink !== 1 || finalStat.dev !== stat.dev || finalStat.ino !== stat.ino) throw new Error();
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, total)), privateReadable: typeof process.getuid === 'function' && finalStat.uid === process.getuid() && [0o400, 0o600].includes(finalStat.mode & 0o7777) };
   } catch (err) {
     if (err.code === 'ENOENT') throw new Error('Configuration file missing. Copy .env.example to .env or pass --config-file <file>.');
     throw new Error('Configuration file must be a readable UTF-8 regular file of at most 64 KiB (no symlink or hardlink).');
@@ -38,7 +40,7 @@ function readConfiguration(file) {
   }
 }
 
-function applyConfiguration(text) {
+function applyConfiguration({ text, privateReadable }) {
   const values = new Map();
   for (const [index, line] of text.split(/\r?\n/).entries()) {
     if (/^\s*(?:#.*)?$/.test(line)) continue;
@@ -49,6 +51,7 @@ function applyConfiguration(text) {
     if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) throw new Error(`Invalid configuration value at line ${index + 1}.`);
     values.set(match[1], value);
   }
+  if ((values.get('OPENAI_API_KEY') || values.get('GEMINI_API_KEY')) && !privateReadable) throw new Error('Configuration file containing provider credentials must be owner-only (0400 or 0600 on POSIX); leave both fields blank if private permissions cannot be verified.');
   for (const [name, value] of values) {
     if (!Object.hasOwn(process.env, name)) process.env[name] = value;
   }

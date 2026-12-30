@@ -71,7 +71,7 @@ function serveStaticFile(req, res, publicDir, pathname) {
     descriptor = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
     const stat = fs.fstatSync(descriptor);
     const checked = fs.lstatSync(filename);
-    if (!stat.isFile() || checked.isSymbolicLink() || stat.dev !== checked.dev || stat.ino !== checked.ino ||
+    if (!stat.isFile() || stat.nlink !== 1 || checked.nlink !== 1 || checked.isSymbolicLink() || stat.dev !== checked.dev || stat.ino !== checked.ino ||
       fs.realpathSync(filename) !== canonical) {
       throw perimeterError(403, 'PATH_DENIED', 'Invalid path.');
     }

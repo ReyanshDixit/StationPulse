@@ -23,6 +23,12 @@ export function sameSession(a, b) {
     a.user?.username === b.user?.username && a.user?.role === b.user?.role);
 }
 
+export function confirmedLoginSession(username, loginResponse, observedResponse) {
+  const login = normalizeSession(loginResponse);
+  const observed = normalizeSession(observedResponse);
+  return login?.mode === 'organization' && login.authenticated && login.user.username === username && sameSession(login, observed) ? observed : null;
+}
+
 export function sessionIdentity(session) {
   return session?.mode === 'organization' && session.authenticated
     ? `${session.user.username} · ${roleNames[session.user.role]}` : '';

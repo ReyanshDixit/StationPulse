@@ -19,6 +19,7 @@
     "start:configured": "node --disable-warning=ExperimentalWarning scripts/configured.mjs start",
     "demo:configured": "node --disable-warning=ExperimentalWarning scripts/configured.mjs demo",
     "organization:start": "node --disable-warning=ExperimentalWarning scripts/configured.mjs organization",
-    "organization:account": "node scripts/provision-account.mjs"
+    "organization:account": "node scripts/provision-account.mjs",
+    "verify:release": "node scripts/verify-release.mjs"
   }
 }

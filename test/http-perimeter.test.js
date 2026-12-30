@@ -222,6 +222,30 @@ test('static serving blocks traversal and both direct/intermediate symlink escap
   }, { publicDir });
 });
 
+test('static serving refuses hardlinks to private assets, including links created after startup', async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'stationpulse-static-hardlink-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const publicDir = path.join(temp, 'public');
+  fs.mkdirSync(publicDir);
+  fs.writeFileSync(path.join(publicDir, 'index.html'), '<main>SIM_FIXTURE</main>');
+  fs.writeFileSync(path.join(publicDir, 'public.json'), '{"public":true}');
+  const privateFile = path.join(temp, 'private.json');
+  fs.writeFileSync(privateFile, 'FIXTURE_PRIVATE_ASSET', { mode: 0o600 });
+  await withServer(async ({ port }) => {
+    fs.linkSync(privateFile, path.join(publicDir, 'alias.json'));
+    for (const method of ['GET', 'HEAD']) {
+      const denied = await request(port, '/alias.json', { method });
+      assert.equal(denied.status, 403);
+      assert.doesNotMatch(denied.raw, /FIXTURE_PRIVATE_ASSET/);
+    }
+    const ordinary = await request(port, '/public.json');
+    assert.equal(ordinary.status, 200);
+    assert.deepEqual(ordinary.json, { public: true });
+    assert.equal((await request(port, '/')).status, 200);
+  }, { publicDir });
+  assert.equal(fs.readFileSync(privateFile, 'utf8'), 'FIXTURE_PRIVATE_ASSET');
+});
+
 test('static assets refuse hidden configuration and unsupported private file types', async (t) => {
   const publicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stationpulse-static-config-'));
   t.after(() => fs.rmSync(publicDir, { recursive: true, force: true }));

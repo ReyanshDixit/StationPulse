@@ -151,6 +151,7 @@ Open the printed loopback URL (default `http://127.0.0.1:3000`). The demo comman
 | `npm run simulate` | Run isolated deterministic recovery scenarios. |
 | `node --disable-warning=ExperimentalWarning scripts/simulate.js --json` | Export a machine-readable simulated outcome; no application database touched. |
 | `npm test` | Run offline unit, integration and local API checks. |
+| `CHROMIUM_BIN="/path/to/chromium" npm run verify:release` | Verify a clean committed local prototype: tests, syntax, audit, capacity, configuration, credentials, documentation and both browser suites. |
 | `CHROMIUM_BIN="/path/to/chromium" node scripts/verify-role-ui.mjs` | Optional real browser verification using an existing Chromium executable. |
 
 **Offline guard:** A configured external engine disables the guided demo and server-side activation returns `409 DEMO_REQUIRES_OFFLINE` without rotating. For a separate offline demo, use `PORT=3001 npm run demo` (choose a free local port).
@@ -243,6 +244,7 @@ See the [REST contract](docs/CONTRACT.md) for other state transitions, payloads,
 | [Interface verification](docs/INTERFACE-VERIFICATION.md) | Local REST, UI, role, reset and browser results |
 | [Organization deployment](docs/organization-deployment.md) | Private accounts, isolated local staging, role acceptance, backup/rollback and release prerequisites |
 | [Organization verification](docs/ORGANIZATION-VERIFICATION.md) | Measured authentication, storage provenance, browser and equipment-readiness results |
+| [Final release gate](docs/FINAL-RELEASE-GATE.md) | Complete original contract acceptance map, final hardening and local versus production ship decision |
 | [Equipment assurance](docs/equipment-readiness.md) | Independent evidence and operational approval workflow, explicit readiness blockers |
 | [Configuration guide](docs/configuration.md) | Local settings, blank keys, validation, isolation and organizational adoption boundary |
 | [Demo runbook](docs/demo-runbook.md) | Isolated setup, recovery walkthrough, reset, verification and troubleshooting |

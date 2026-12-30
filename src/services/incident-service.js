@@ -783,6 +783,7 @@ export async function createIncident(db, payload) {
       bays: bayIds,
       affected_capacity_slots: affectedCapacitySlots,
       force_new: Boolean(payload.force_new),
+      ...(payload.force_new===true && typeof payload.force_reason==='string' && payload.force_reason.trim() ? {force_reason:payload.force_reason} : {}),
     },
     createdAt: nowIso,
   });
