@@ -1,0 +1,192 @@
+{
+  "baseline_commit": "f75a6fb2a5341efaab0a728625656e2e39836c32",
+  "baseline": {
+    "environment": {
+      "node": "v24.21.0",
+      "platform": "darwin",
+      "arch": "x64"
+    },
+    "rateModel": {
+      "description": "virtual same-minute admission decisions, not sockets or users served",
+      "attempts": 40000,
+      "admitted": 30,
+      "rejected": 39970
+    },
+    "sameKeyModel": {
+      "description": "in-process synthetic held mutation; burst input batched, no HTTP network",
+      "keyPattern": "same",
+      "attempts": 40000,
+      "executions": 1,
+      "success": 40000,
+      "replays": 39999,
+      "rejected": {},
+      "pendingBeforeRelease": 40000,
+      "peakDriverOutstanding": 40000,
+      "processHeapGrowthMiB": 47.083,
+      "elapsedMs": 416.792,
+      "storeBeforeRelease": null
+    },
+    "distinctKeyModel": {
+      "description": "in-process synthetic held mutation; burst input batched, no HTTP network",
+      "keyPattern": "distinct",
+      "attempts": 40000,
+      "executions": 16,
+      "success": 16,
+      "replays": 0,
+      "rejected": {
+        "MUTATION_BUSY": 39984
+      },
+      "pendingBeforeRelease": 16,
+      "peakDriverOutstanding": 144,
+      "processHeapGrowthMiB": 38.961,
+      "elapsedMs": 737.382,
+      "storeBeforeRelease": null
+    },
+    "httpBurst": {
+      "description": "actual local HTTP requests using bounded worker pool; no remote users",
+      "attempts": 256,
+      "workerCap": 24,
+      "peakInFlight": 24,
+      "outcomes": {
+        "201": 30,
+        "429": 226
+      },
+      "errorCodes": {
+        "RATE_LIMITED": 226
+      },
+      "replayed": 29,
+      "committedMutations": 1,
+      "auditEventsAdded": 1,
+      "auditValid": true,
+      "p50Ms": 22.114,
+      "p95Ms": 64.261,
+      "elapsedMs": 274.394
+    },
+    "limits": "Models evaluate 40,000 logical attempts independently; the HTTP run uses 256 requests and at most 24 in flight. Not proof of a production 40,000-user service."
+  },
+  "candidate": {
+    "environment": {
+      "node": "v24.21.0",
+      "platform": "darwin",
+      "arch": "x64"
+    },
+    "rateModel": {
+      "description": "virtual same-minute admission decisions, not sockets or users served",
+      "attempts": 40000,
+      "admitted": 30,
+      "rejected": 39970
+    },
+    "sameKeyModel": {
+      "description": "in-process synthetic held mutation; burst input batched, no HTTP network",
+      "keyPattern": "same",
+      "attempts": 40000,
+      "executions": 1,
+      "success": 17,
+      "replays": 16,
+      "rejected": {
+        "MUTATION_BUSY": 39983
+      },
+      "pendingBeforeRelease": 17,
+      "peakDriverOutstanding": 145,
+      "processHeapGrowthMiB": 0.645,
+      "elapsedMs": 713.959,
+      "storeBeforeRelease": {
+        "active": 1,
+        "joining": 16,
+        "entries": 1,
+        "reserved_bytes": 524288,
+        "peak_active": 1,
+        "peak_joining": 16,
+        "peak_reserved_bytes": 524288,
+        "peak_entries": 1,
+        "executed": 1,
+        "replayed": 0,
+        "rejected": 39983
+      }
+    },
+    "distinctKeyModel": {
+      "description": "in-process synthetic held mutation; burst input batched, no HTTP network",
+      "keyPattern": "distinct",
+      "attempts": 40000,
+      "executions": 16,
+      "success": 16,
+      "replays": 0,
+      "rejected": {
+        "MUTATION_BUSY": 39984
+      },
+      "pendingBeforeRelease": 16,
+      "peakDriverOutstanding": 144,
+      "processHeapGrowthMiB": 3.898,
+      "elapsedMs": 1524.815,
+      "storeBeforeRelease": {
+        "active": 16,
+        "joining": 0,
+        "entries": 16,
+        "reserved_bytes": 8388608,
+        "peak_active": 16,
+        "peak_joining": 0,
+        "peak_reserved_bytes": 8388608,
+        "peak_entries": 16,
+        "executed": 16,
+        "replayed": 0,
+        "rejected": 39984
+      }
+    },
+    "httpBurst": {
+      "description": "actual local HTTP requests using bounded worker pool; no remote users",
+      "attempts": 256,
+      "workerCap": 24,
+      "peakInFlight": 24,
+      "outcomes": {
+        "201": 30,
+        "429": 226
+      },
+      "errorCodes": {
+        "RATE_LIMITED": 226
+      },
+      "replayed": 29,
+      "committedMutations": 1,
+      "auditEventsAdded": 1,
+      "auditValid": true,
+      "serverCapacity": {
+        "rate": {
+          "read_window": 0,
+          "write_window": 30,
+          "admitted": 30,
+          "rejected": 226
+        },
+        "admission": {
+          "active_reads": 0,
+          "active_writes": 0,
+          "active_total": 0,
+          "peak_active": 1,
+          "admitted": 30,
+          "rejected": 0
+        },
+        "mutations": {
+          "active": 0,
+          "joining": 0,
+          "entries": 1,
+          "reserved_bytes": 466,
+          "peak_active": 1,
+          "peak_joining": 0,
+          "peak_reserved_bytes": 524288,
+          "peak_entries": 1,
+          "executed": 1,
+          "replayed": 29,
+          "rejected": 0
+        }
+      },
+      "p50Ms": 58.349,
+      "p95Ms": 220.249,
+      "p95ByStatusMs": {
+        "201": 167.168,
+        "429": 225.033
+      },
+      "elapsedMs": 772.661
+    },
+    "limits": "Models evaluate 40,000 logical attempts independently; the HTTP run uses 256 requests and at most 24 in flight. Not proof of a production 40,000-user service."
+  },
+  "scope": "Synthetic logical held-operation models and bounded local HTTP. Not a 40,000-user production capacity claim.",
+  "measurement_note": "Baseline and candidate were single local runs; baseline measured aggregate HTTP latency only. Candidate status-separated p95 and heap readings are observations under local concurrent verification, not controlled speedup or a production SLA."
+}
