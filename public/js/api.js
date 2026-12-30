@@ -171,6 +171,14 @@ export const api = {
   getAlternatives: (id) => request('GET', `/api/stations/${encodeURIComponent(id)}/alternatives`),
   simulateTelemetry: (payload) => request('POST', '/api/simulate/telemetry', payload),
 
+  allocateBattery: payload => request('POST', '/api/batteries/allocate', payload),
+  getBatteryCustody: () => request('GET', '/api/batteries/custody'),
+  recordBatteryHandover: payload => request('POST', '/api/batteries/handover', payload),
+  openBatteryCase: payload => request('POST', '/api/batteries/cases', payload),
+  addBatteryCaseEvidence: (id,payload) => request('POST', `/api/batteries/cases/${encodeURIComponent(id)}/evidence`, payload),
+  respondBatteryCase: (id,payload) => request('POST', `/api/batteries/cases/${encodeURIComponent(id)}/respond`, payload),
+  closeBatteryCase: (id,payload) => request('POST', `/api/batteries/cases/${encodeURIComponent(id)}/close`, payload),
+
   getIncidents: (params = {}) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {

@@ -336,27 +336,27 @@ export async function renderOpsView(container, ctx) {
     const kpiHtml = `
       <div class="kpi-strip" aria-label="Simulated operations KPIs">
         <div class="kpi-cell">
-          <span class="kpi-label">Active Incidents</span>
+          <span class="kpi-label">Active incidents</span>
           <span class="kpi-value${k.active_incidents > 0 ? ' kpi-value--caution' : ''}">${escapeHtml(k.active_incidents ?? 0)}</span>
           <span class="kpi-foot">${escapeHtml(k.critical_escalated ?? 0)} critical / escalated</span>
         </div>
         <div class="kpi-cell">
-          <span class="kpi-label">Unavailable Bays</span>
+          <span class="kpi-label">Unavailable bays</span>
           <span class="kpi-value${k.unavailable_bays > 0 ? ' kpi-value--danger' : ''}">${escapeHtml(k.unavailable_bays ?? 0)}<span class="muted" style="font-size:15px;"> / ${escapeHtml(k.total_bays ?? 0)}</span></span>
-          <span class="kpi-foot">Simulated bay status</span>
+          <span class="kpi-foot">of total capacity</span>
         </div>
         <div class="kpi-cell">
-          <span class="kpi-label">Sim Swaps/hr Impact</span>
+          <span class="kpi-label">Swaps/hr lost</span>
           <span class="kpi-value">${escapeHtml(k.sim_affected_swaps_per_hour ?? 0)}</span>
-          <span class="kpi-foot">Simulated capacity lost</span>
+          <span class="kpi-foot">Estimated capacity</span>
         </div>
         <div class="kpi-cell">
-          <span class="kpi-label">Avg Sim TTR</span>
+          <span class="kpi-label">Avg. restoration time</span>
           <span class="kpi-value kpi-value--accent">${k.avg_sim_ttr_min !== null && k.avg_sim_ttr_min !== undefined ? `${escapeHtml(Number(k.avg_sim_ttr_min).toFixed(1))}m` : '—'}</span>
-          <span class="kpi-foot">Simulated restoration time</span>
+          <span class="kpi-foot">Simulation time</span>
         </div>
         <div class="kpi-cell">
-          <span class="kpi-label">Gate-Blocked Cases</span>
+          <span class="kpi-label">Blocked cases</span>
           <span class="kpi-value${k.gate_blocked_incidents > 0 ? ' kpi-value--danger' : ''}">${escapeHtml(k.gate_blocked_incidents ?? 0)}</span>
           <span class="kpi-foot">Held open by safety/verify gate</span>
         </div>
@@ -413,7 +413,7 @@ export async function renderOpsView(container, ctx) {
             <div class="bay-row">${renderStationBayTiles(st.bays || [])}</div>
             <div class="station-card__foot">
               <span>${freshnessBadge(fresh, st.telemetry_age_minutes)}</span>
-              <span class="mono">${escapeHtml(st.ready_batteries_count ?? 0)} ready packs</span>
+              <span class="ready-pack"><strong class="mono">${escapeHtml(st.ready_batteries_count ?? 0)}</strong><span>ready packs</span></span>
             </div>
           </div>
         `;

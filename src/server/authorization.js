@@ -1,7 +1,7 @@
 import { createHttpError } from '../services/station-service.js';
 
 const deny=()=>{throw createHttpError(403,'AUTH_FORBIDDEN');};
-const DRIVER_READS=new Set(['/api/stations','/api/catalog','/api/ready','/api/health','/api/audit/verify']);
+const DRIVER_READS=new Set(['/api/stations','/api/catalog','/api/ready','/api/health','/api/audit/verify','/api/batteries/custody']);
 const PARTNER_ACTIONS=new Set(['info','checks','escalate','verify','confirm']);
 const TECH_ACTIONS=new Set(['info','checks','escalate','start-repair','repair-evidence','verify','confirm']);
 
@@ -21,6 +21,37 @@ export function driverAlternatives(value){
 function bindIdentity(body,user,roleField,nameField){
   if(Object.hasOwn(body,roleField)&&body[roleField]!==user.role)deny();
   return {...body,[roleField]:user.role,[nameField]:user.username};
+}
+
+const BATTERY_ROLES = Object.freeze({
+  allocate: new Set(['ops','partner']),
+  handover: new Set(['ops','partner','technician']),
+  open: new Set(['ops','partner','technician']),
+  evidence: new Set(['ops','partner','technician']),
+  respond: new Set(['ops','partner','technician','driver']),
+  close: new Set(['ops'])
+});
+const SYNTHETIC_ACTOR_PATTERN=/^[a-z][a-z0-9._-]{1,63}$/;
+
+export function authorizeBatteryMutation({auth,user,kind,body,ledger}){
+  const actor=user||{role:body.actor_role,username:body.actor_name};
+  if(!Object.hasOwn(BATTERY_ROLES,kind)||!BATTERY_ROLES[kind].has(actor.role))deny();
+  if(typeof actor.username!=='string'||!SYNTHETIC_ACTOR_PATTERN.test(actor.username))throw createHttpError(400,'VALIDATION_ERROR');
+  const bound=user?bindIdentity(body,user,'actor_role','actor_name'):body;
+  if(auth){
+    if(kind==='allocate'&&(typeof bound.driver_id!=='string'||!auth.hasAccount(bound.driver_id,'driver')))deny();
+    if((kind==='open'||kind==='handover')&&(typeof bound.respondent!=='string'||!auth.hasAccount(bound.respondent)))deny();
+    if(kind==='handover'){
+      for(const holder of [bound.from_holder,bound.to_holder]){
+        if(typeof holder!=='string')throw createHttpError(400,'VALIDATION_ERROR');
+        if(holder.startsWith('driver:')&&!auth.hasAccount(holder.slice(7),'driver'))deny();
+        if(holder.startsWith('repair:')&&!auth.hasAccount(holder.slice(7),'technician'))deny();
+      }
+    }
+  }
+  if(kind==='respond'&&ledger.cases.get(bound.case_id)?.respondent!==actor.username)deny();
+  if(kind==='close'&&ledger.cases.get(bound.case_id)?.respondent===actor.username)deny();
+  return bound;
 }
 
 export function authorizeMutation({db,auth,user,pathname,body,id,action}){

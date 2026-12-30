@@ -1,7 +1,7 @@
 {
   "name": "stationpulse",
   "version": "0.1.0",
-  "description": "HackSmart 2.0 Track 3 prototype \u2014 deterministic multi-agent EV swap station fault recovery with append-only audit trail and strict safety/closure gates.",
+  "description": "HackSmart 2.0 local synthetic prototype \u2014 battery allocation, custody and dispute workflows, and auditable station fault recovery.",
   "type": "module",
   "private": true,
   "engines": {
@@ -20,6 +20,7 @@
     "demo:configured": "node --disable-warning=ExperimentalWarning scripts/configured.mjs demo",
     "organization:start": "node --disable-warning=ExperimentalWarning scripts/configured.mjs organization",
     "organization:account": "node scripts/provision-account.mjs",
-    "verify:release": "node scripts/verify-release.mjs"
+    "verify:release": "node scripts/verify-release.mjs",
+    "simulate:batteries": "node --disable-warning=ExperimentalWarning scripts/simulate-battery-tracks.mjs"
   }
 }

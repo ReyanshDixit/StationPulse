@@ -72,7 +72,22 @@ export function renderDemoWalkthrough() {
     <button type="button" class="btn btn--sm" data-demo-destination="${index++}" disabled>${escapeHtml(action)}</button>
   </li>`).join('');
   return `<div class="demo-walkthrough">
-    <p class="text-sm secondary">Follow the scenarios in order on a fresh generation. Reopen Demo mode from any workspace to find your next action. Test outcomes and role selections are local simulation fixtures only; no real equipment, identity, notification or external provider call is part of this walkthrough.</p>
+    <p class="text-sm secondary">Explore all three workflows on a fresh generation. Reopen Demo mode from any workspace to find your next action. Test outcomes and role selections are local simulation fixtures only; no real equipment, identity, notification or external provider call is part of this walkthrough.</p>
+    <section class="demo-scenario">
+      <div class="demo-scenario__heading"><span class="text-xs mono">TRACK 1</span><h3>Right battery, right driver</h3></div>
+      <ol class="demo-steps">
+        <li class="demo-step"><p>As Operations, select STN-NCR-04, fictional alias <code>demo-driver</code>, 25 km and Light load. Review the decision: a suitable pack is recorded as issued, not ready stock. Try STN-NCR-02, 120 km and Heavy load with a different fictional alias to see no suitable pack.</p><button type="button" class="btn btn--sm" data-demo-track="allocate" data-demo-role="ops" disabled>Open allocation</button></li>
+      </ol><p class="demo-expected text-sm"><strong>Expected:</strong> Trip-fit explanation and a custody receipt or safe refusal. Modeled range is not a physical guarantee.</p>
+    </section>
+    <section class="demo-scenario">
+      <div class="demo-scenario__heading"><span class="text-xs mono">TRACK 2</span><h3>Who has the battery?</h3></div>
+      <ol class="demo-steps">
+        <li class="demo-step"><p>Use the allocated pack's custody record. As Operations, report a handover from the station to <code>repair:demo-tech</code> even though the recorded holder is <code>driver:demo-driver</code>; name <code>demo-driver</code> as the respondent. The mismatch creates a case without declaring blame or inventing a transfer. Record separate supporting evidence.</p><button type="button" class="btn btn--sm" data-demo-track="custody" data-demo-role="ops" disabled>Open custody</button></li>
+        <li class="demo-step"><p>Switch to Driver, open the case addressed to <code>demo-driver</code> and submit a fictional response to the evidence.</p><button type="button" class="btn btn--sm" data-demo-track="custody" data-demo-role="driver" disabled>Respond as Driver</button></li>
+        <li class="demo-step"><p>Return to Operations. Review both sides, explicitly close the case with a reason and record the correct return from <code>driver:demo-driver</code> to <code>station:STN-NCR-04</code>. Quarantined stock is not automatically made ready.</p><button type="button" class="btn btn--sm" data-demo-track="custody" data-demo-role="ops" disabled>Review case</button></li>
+      </ol><p class="demo-expected text-sm"><strong>Expected:</strong> Trace of custody, detected mismatch, invited response and documented closure. No automatic blame or stock restoration.</p>
+    </section>
+    <h3 class="track-subtitle">Track 3 · Station back in service</h3>
     ${DEMO_SCENARIOS.map(scenario => `<section class="demo-scenario">
       <div class="demo-scenario__heading"><span class="text-xs mono">${escapeHtml(scenario.code)}</span><h3>${escapeHtml(scenario.title)}</h3></div>
       <p class="text-xs secondary">${escapeHtml(scenario.initial)}</p>

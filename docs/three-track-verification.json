@@ -1,0 +1,174 @@
+{
+  "commit": "5d9aec1180783b3dc836e694395eb900c9610025",
+  "mode": "local-synthetic-prototype",
+  "local_verification": "PASS",
+  "production_release": "BLOCKED_INDEPENDENT_REVIEW_AND_DEPLOYMENT_REQUIRED",
+  "checks": [
+    {
+      "name": "git_snapshot",
+      "status": "PASS",
+      "duration_ms": 93,
+      "evidence": {
+        "commit": "5d9aec1180783b3dc836e694395eb900c9610025",
+        "tracked_files": 131,
+        "clean": true
+      }
+    },
+    {
+      "name": "javascript_syntax",
+      "status": "PASS",
+      "duration_ms": 10157,
+      "evidence": {
+        "checked": 91
+      }
+    },
+    {
+      "name": "offline_tests",
+      "status": "PASS",
+      "duration_ms": 25963,
+      "evidence": {
+        "files": 37,
+        "total": 271,
+        "passed": 271,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "name": "recovery_audit",
+      "status": "PASS",
+      "duration_ms": 3001,
+      "evidence": {
+        "audit_events": 42,
+        "semantic_histories": 4,
+        "states": [
+          {
+            "code": "INC-1001",
+            "state": "CLOSED"
+          },
+          {
+            "code": "INC-1002",
+            "state": "ESCALATED"
+          },
+          {
+            "code": "INC-1003",
+            "state": "CLOSED"
+          },
+          {
+            "code": "INC-1004",
+            "state": "TECH_ASSIGNED"
+          }
+        ]
+      }
+    },
+    {
+      "name": "battery_track_workflows",
+      "status": "PASS",
+      "duration_ms": 1702,
+      "evidence": {
+        "allocation": {
+          "chosen": "BAT-113",
+          "estimated_range_km": 53,
+          "requested_trip_km": 25,
+          "reason": "Selected the smallest sufficient eligible ready pack: 53 km illustrative range for a 25 km light-load trip, SOC 92%, SOH 92%, 175 cycles and 20% modeled reserve. This is not a real-world range or safety guarantee.",
+          "idempotent_replay": true,
+          "no_suitable": "NO_MATCH"
+        },
+        "custody": {
+          "mismatch_caught": true,
+          "evidence_count": 1,
+          "response_recorded": true,
+          "premature_closure_denied": true,
+          "case_status": "CLOSED",
+          "final_holder": "station:STN-NCR-04",
+          "final_stock_status": "QUARANTINE"
+        },
+        "audit_chain": {
+          "valid": true,
+          "semantic_history": true,
+          "events": 22
+        }
+      }
+    },
+    {
+      "name": "bounded_capacity",
+      "status": "PASS",
+      "duration_ms": 6047,
+      "evidence": {
+        "logical_attempts": 40000,
+        "retained_pending": 17,
+        "local_http_attempts": 256,
+        "outcomes": {
+          "201": 30,
+          "429": 226
+        },
+        "mutation_count": 1,
+        "audit_valid": true
+      }
+    },
+    {
+      "name": "configuration_and_dependency_review",
+      "status": "PASS",
+      "duration_ms": 262,
+      "evidence": {
+        "direct_dependencies": 0,
+        "credential_template": "blank",
+        "preflight": "offline",
+        "npm_advisory_scan": "not applicable to empty package dependency manifest; runtime/OS not audited"
+      }
+    },
+    {
+      "name": "tracked_credential_patterns",
+      "status": "PASS",
+      "duration_ms": 90,
+      "evidence": {
+        "matches": 0,
+        "scope": "tracked files only; heuristic, not a full secret audit"
+      }
+    },
+    {
+      "name": "local_documentation_links",
+      "status": "PASS",
+      "duration_ms": 4,
+      "evidence": {
+        "resolved": 86,
+        "scope": "local files; no claim about external network availability or anchors"
+      }
+    },
+    {
+      "name": "demo_browser",
+      "status": "PASS",
+      "duration_ms": 16710,
+      "evidence": {
+        "role_viewport_cells": 16,
+        "guided_activation_cells": 2,
+        "battery_track_cells": 2,
+        "full_workflow": true
+      }
+    },
+    {
+      "name": "organization_browser",
+      "status": "PASS",
+      "duration_ms": 4978,
+      "evidence": {
+        "authenticated_widths": 2
+      }
+    },
+    {
+      "name": "equipment_claim_fail_closed",
+      "status": "PASS",
+      "duration_ms": 116,
+      "evidence": {
+        "expected_status": "BLOCKED_INDEPENDENT_REVIEW_REQUIRED",
+        "missing_fields": 18,
+        "hardware_enabled": false
+      }
+    }
+  ],
+  "duration_ms": 69123,
+  "limitations": [
+    "No independent equipment certification, real hardware, public hosting, SSO/MFA or production load test.",
+    "No standalone lint/typecheck configuration in this Javascript-only repository; syntax and behavior tests run.",
+    "An automated gate is not independent human or operational approval."
+  ]
+}

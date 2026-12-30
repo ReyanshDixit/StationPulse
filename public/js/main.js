@@ -6,6 +6,7 @@ import { renderPartnerView } from './views/partner.js';
 import { renderTechView } from './views/tech.js';
 import { renderDriverView } from './views/driver.js';
 import { renderIncidentDetailView } from './views/incident-detail.js';
+import { renderAllocationView, renderCustodyView, mayAllocate } from './views/battery-tracks.js';
 import { guidedDemoStatus, confirmedDemoRotation, demoDestination, renderDemoWalkthrough } from './demo-guide.js';
 
 const viewRoot = document.getElementById('app-view');
@@ -17,6 +18,8 @@ const readinessText = document.getElementById('readiness-text');
 const resetDemoBtn = document.getElementById('reset-demo-btn');
 const guidedDemoBtn = document.getElementById('guided-demo-btn');
 const roleNav = document.querySelector('.role-tabs');
+const trackNav = document.getElementById('track-navigation');
+const trackTabs = [...trackNav.querySelectorAll('.track-tab')];
 const workspaceActions = document.getElementById('workspace-actions');
 const identityChip = document.getElementById('session-identity');
 const signOutBtn = document.getElementById('sign-out-btn');
@@ -79,6 +82,7 @@ async function refreshReadiness() {
 
 function parseRoute() {
   const raw = (window.location.hash || '#ops').replace(/^#/, '').trim();
+  if (raw === 'track/allocate' || raw === 'track/custody') return { type:'track', track:raw.slice(6) };
   if (raw.startsWith('incident/')) {
     try {
       const id = decodeURIComponent(raw.slice('incident/'.length));
@@ -98,6 +102,23 @@ function setActiveTab(role) {
   });
   resetDemoBtn.hidden = organizationMode() || role !== 'ops';
   guidedDemoBtn.hidden = organizationMode();
+  const route = parseRoute();
+  const activeTrack = route.type === 'track' ? route.track : 'recovery';
+  trackTabs.forEach(btn=>{
+    const valid=btn.dataset.track!=='allocate'||mayAllocate(role);
+    btn.hidden=!valid;
+    const active=valid&&btn.dataset.track===activeTrack;
+    btn.classList.toggle('is-active',active);
+    if(active)btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');
+  });
+}
+
+function navigateTrack(track) {
+  if(!canOpenWorkspace()||resetPending)return;
+  if(track==='recovery'){navigateRole(state.lastRole);return;}
+  if(!['allocate','custody'].includes(track)||(track==='allocate'&&!mayAllocate(sessionWorkspace(session,state.lastRole))))return;
+  const target='#track/'+track;
+  if(window.location.hash===target)renderCurrentRoute({moveFocus:true});else window.location.hash=target;
 }
 
 function navigateRole(role) {
@@ -121,6 +142,7 @@ function makeContext(seq, locationHash, role) {
     updateAuditBadge(chain) { if (isCurrent()) { ++auditRequest; updateAuditBadge(chain); } },
     async refreshAuditBadge() { if (isCurrent()) { refreshReadiness(); return refreshAuditBadge(); } return null; },
     navigateRole(role) { if (isCurrent()) navigateRole(role); },
+    openTrack(track) { if (isCurrent()) navigateTrack(track); },
     openIncident(id) { if (id && isCurrent()) window.location.hash = `#incident/${encodeURIComponent(id)}`; },
   });
 }
@@ -131,7 +153,7 @@ async function renderCurrentRoute({ moveFocus = false, preserveModal = false } =
   let route = parseRoute();
   const permitted = sessionWorkspace(session, route.type === 'role' ? route.role : state.lastRole);
   if (!permitted) return;
-  if (organizationMode() && ((route.type === 'role' && route.role !== permitted) || (route.type === 'incident' && permitted === 'driver'))) {
+  if ((organizationMode() && ((route.type === 'role' && route.role !== permitted) || (route.type === 'incident' && permitted === 'driver'))) || (route.type==='track'&&route.track==='allocate'&&!mayAllocate(permitted))) {
     route = { type: 'role', role: permitted };
     window.history.replaceState(null, '', `#${permitted}`);
   }
@@ -149,7 +171,8 @@ async function renderCurrentRoute({ moveFocus = false, preserveModal = false } =
   if (moveFocus) viewRoot.focus({ preventScroll: true });
   refreshReadiness();
   try {
-    if (route.type === 'incident') await renderIncidentDetailView(outlet, route.id, ctx);
+    if (route.type === 'track') await (route.track==='allocate'?renderAllocationView(outlet,ctx):renderCustodyView(outlet,ctx));
+    else if (route.type === 'incident') await renderIncidentDetailView(outlet, route.id, ctx);
     else if (role === 'partner') await renderPartnerView(outlet, ctx);
     else if (role === 'tech') await renderTechView(outlet, ctx);
     else if (role === 'driver') await renderDriverView(outlet, ctx);
@@ -162,6 +185,7 @@ async function renderCurrentRoute({ moveFocus = false, preserveModal = false } =
 }
 
 roleTabs.forEach(btn => btn.addEventListener('click', () => navigateRole(btn.dataset.role)));
+trackTabs.forEach(btn=>btn.addEventListener('click',()=>navigateTrack(btn.dataset.track)));
 document.getElementById('brand-home').addEventListener('click', e => { e.preventDefault(); navigateRole('ops'); });
 document.getElementById('skip-to-main').addEventListener('click', e => { e.preventDefault(); viewRoot.focus(); });
 
@@ -207,7 +231,7 @@ async function executeNewSimulation(modal, btn, guided = false) {
   btn.disabled = true;
   modal.setBusy(true);
   btn.textContent = 'Creating…';
-  if (guided) modal.root.querySelectorAll('[data-demo-destination]').forEach(control => control.disabled = true);
+  if (guided) modal.root.querySelectorAll('[data-demo-destination], [data-demo-track]').forEach(control => control.disabled = true);
   ++navigation; ++auditRequest; ++readyRequest;
   let result = null;
   try {
@@ -300,13 +324,24 @@ async function openGuidedDemo(generation = null) {
     control.disabled = false;
     control.addEventListener('click', () => followDemoDestination(demoDestination(control.dataset.demoDestination), modal));
   });
+  guide.querySelectorAll('[data-demo-track]').forEach(control=>{
+    control.disabled=false;
+    control.addEventListener('click',()=>{
+      if(!canOpenWorkspace()||organizationMode()||resetPending)return;
+      const role=control.dataset.demoRole;
+      if(!roles.includes(role))return;
+      modal.close();
+      state.lastRole=role;
+      navigateTrack(control.dataset.demoTrack);
+    });
+  });
 }
 
 resetDemoBtn.addEventListener('click', () => {
   if (!canOpenWorkspace() || organizationMode() || resetPending || auditChecking || state.lastRole !== 'ops') return;
   const modal = openModal({
     title: 'Start a new simulation?', maxWidth: '460px',
-    bodyHtml: `<p class="secondary">Create a separate seeded simulation for the three demo scenarios. The previous database and audit history will be retained; this does not erase or overwrite them.</p><p class="text-sm secondary">Operations approval is required. No real station or technician is affected.</p>`,
+    bodyHtml: `<p class="secondary">Create a separate seeded simulation for all three tracks and recovery scenarios. The previous database and audit history will be retained; this does not erase or overwrite them.</p><p class="text-sm secondary">Operations approval is required. No real station or technician is affected.</p>`,
     footerHtml: `<button type="button" class="btn" data-modal-close>Cancel</button><button type="button" class="btn btn--primary" id="confirm-reset-btn">Create new simulation</button>`,
   });
   const btn = modal.root.querySelector('#confirm-reset-btn');
@@ -323,6 +358,7 @@ function clearWorkspace() {
   closeActiveModal(true);
   document.getElementById('toast-root').replaceChildren();
   roleNav.hidden = true;
+  trackNav.hidden = true;
   workspaceActions.hidden = true;
   identityChip.hidden = true;
   identityChip.textContent = '';
@@ -386,6 +422,7 @@ function applySession(next, message = '') {
     signOutBtn.hidden = false;
   }
   roleNav.hidden = false;
+  trackNav.hidden = false;
   workspaceActions.hidden = false;
   setActiveTab(sessionWorkspace(session, parseRoute().role));
   refreshAuditBadge();

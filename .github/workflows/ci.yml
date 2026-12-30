@@ -38,6 +38,8 @@ jobs:
         run: npm test
       - name: Isolated recovery simulation
         run: npm run simulate
+      - name: Battery allocation and custody simulation
+        run: npm run simulate:batteries -- --json
       - name: Bounded local capacity workload
         run: node scripts/benchmark-capacity.mjs
       - name: Diff and credential-pattern review

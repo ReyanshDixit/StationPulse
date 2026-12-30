@@ -4,7 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { CONFIG, getConfiguredEngineName } from '../config.js';
 import { appendAuditEvent, verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
 import { containsCredentialText } from '../agent/tools.js';
-import { authorizeRead, authorizeMutation, driverStations, driverAlternatives } from './authorization.js';
+import { authorizeRead, authorizeMutation, authorizeBatteryMutation, driverStations, driverAlternatives } from './authorization.js';
 import { APPROVED_CHECKS, CATEGORY_LABELS } from '../shared/catalog.js';
 import { ALLOWED_TRANSITIONS, INCIDENT_STATES, STATE_LABELS } from '../shared/state-machine.js';
 import {
@@ -30,6 +30,9 @@ import {
   listStations,
   simulateTelemetry,
 } from '../services/station-service.js';
+
+import { allocateBattery } from '../services/battery-allocation.js';
+import { batteryLedger, getCustody, recordHandover, openBatteryCase, addCaseEvidence, respondBatteryCase, closeBatteryCase } from '../services/battery-custody.js';
 
 export const MAX_BODY_BYTES = 1024 * 1024;
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -66,6 +69,13 @@ const staticErrors = Object.freeze({
   INVALID_BAY: 'Invalid or duplicate bay identifier.',
   INVALID_PRESET: 'Invalid telemetry preset.',
   INVALID_STOCK_REQUIREMENT: 'Minimum ready packs must be 1–20.',
+  BATTERY_ALLOCATION_CAPACITY: 'The local allocation stock bound was exceeded; no allocation was made.',
+  CUSTODY_CONFLICT: 'Battery custody or stock state conflicts with the requested action. Review the current ledger.',
+  BATTERY_NOT_FOUND: 'Battery not found.',
+  CASE_NOT_FOUND: 'Battery case not found.',
+  CASE_REQUIREMENTS: 'The case requires recorded evidence, respondent review, and a valid resolution.',
+  LEDGER_LIMIT: 'The battery ledger exceeded its bounded review capacity.',
+  IDEMPOTENCY_KEY_REQUIRED: 'Battery actions require an Idempotency-Key to make retries safe.',
   ROUTE_NOT_FOUND: 'API endpoint not found.',
   INVALID_STATE: 'Unknown incident state.',
   INVALID_TRANSITION: 'Incident state transition is not permitted.',
@@ -327,11 +337,19 @@ function safeDecode(segment) {
 function auditStatus(db) {
   const integrity=verifyAuditChain(db);
   const semantic=verifyAuditHistory(db);
-  const valid=integrity.valid&&semantic.valid;
+  let custody=null;
+  if(db.prepare("SELECT 1 AS present FROM audit_events WHERE event_type GLOB 'BATTERY_*' LIMIT 1").get()){
+    custody={valid:false,reason:'Battery custody replay failed.'};
+    if(integrity.valid&&semantic.valid){
+      try{batteryLedger(db);custody={valid:true};}catch{}
+    }
+  }
+  const valid=integrity.valid&&semantic.valid&&custody?.valid!==false;
   return {valid,hash_valid:integrity.valid===true,total_events:integrity.total_events,
     ...(integrity.valid?{head_hash:integrity.head_hash,verified_at:integrity.verified_at}:{broken_at_seq:integrity.broken_at_seq}),
     semantic_history:semantic.valid?{valid:true,total_incidents:semantic.total_incidents}:{valid:false,broken_at_seq:semantic.broken_at_seq,reason:'Semantic incident replay failed.'},
-    ...(!valid?{reason:integrity.valid?'Semantic incident replay failed.':'Audit hash integrity failed.'}:{})};
+    ...(custody?{custody_history:custody}:{}),
+    ...(!valid?{reason:!integrity.valid?'Audit hash integrity failed.':!semantic.valid?'Semantic incident replay failed.':'Battery custody replay failed.'}:{})};
 }
 
 function readiness(db) {
@@ -462,11 +480,24 @@ const INCIDENT_ACTIONS = Object.freeze({
   info:submitInfo,checks:executeCheck,escalate:escalateIncident,'assign-tech':assignTechnician,
   'start-repair':startRepair,'repair-evidence':recordRepairEvidence,verify:runVerification,confirm:confirmClosure,close:closeIncident
 });
+const BATTERY_ACTIONS = Object.freeze({
+  allocate:allocateBattery,handover:recordHandover,open:openBatteryCase,
+  evidence:addCaseEvidence,respond:respondBatteryCase,close:closeBatteryCase
+});
+function batteryMutation(pathname) {
+  if(pathname==='/api/batteries/allocate')return {kind:'allocate'};
+  if(pathname==='/api/batteries/handover')return {kind:'handover'};
+  if(pathname==='/api/batteries/cases')return {kind:'open'};
+  const match=pathname.match(/^\/api\/batteries\/cases\/([^/]+)\/(evidence|respond|close)$/);
+  return match?{kind:match[2],caseId:safeDecode(match[1])}:null;
+}
 const ok=(data,statusCode=200)=>({statusCode,payload:{ok:true,data}});
 async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore,auth,user}) {
   const incMatch=pathname.match(/^\/api\/incidents\/([^/]+)\/([^/]+)$/);
   const reset=pathname==='/api/demo/reset';
-  if (pathname!=='/api/incidents' && pathname!=='/api/simulate/telemetry' && !reset && !(incMatch&&Object.hasOwn(INCIDENT_ACTIONS,incMatch[2]))) {
+  const batteryRoute=batteryMutation(pathname);
+  if(batteryRoute&&url.searchParams.size){drainRejected(req);throw createHttpError(400,'INVALID_QUERY');}
+  if (!batteryRoute && pathname!=='/api/incidents' && pathname!=='/api/simulate/telemetry' && !reset && !(incMatch&&Object.hasOwn(INCIDENT_ACTIONS,incMatch[2]))) {
     drainRejected(req); throw createHttpError(404,'ROUTE_NOT_FOUND');
   }
   if (reset && !req.headers['transfer-encoding'] && (!req.headers['content-length'] || req.headers['content-length']==='0')) {
@@ -474,18 +505,39 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
   }
   let body=await readJsonBody(req);
   const orgId=auth&&incMatch?safeDecode(incMatch[1]):undefined,action=incMatch?.[2];
-  if(auth){
+  if(batteryRoute){
+    if(auth&&auth.identify(req)?.username!==user.username)throw createHttpError(401,'AUTH_REQUIRED');
+    if(containsCredentialText(body))throw createHttpError(400,'SYNTHETIC_DATA_REQUIRED');
+    if(batteryRoute.caseId!==undefined){
+      if(Object.hasOwn(body,'case_id')&&body.case_id!==batteryRoute.caseId)throw createHttpError(400,'VALIDATION_ERROR');
+      body={...body,case_id:batteryRoute.caseId};
+    }
+    if(!readiness(db).ready)throw createHttpError(409,'AUDIT_CHAIN_INVALID');
+    body=authorizeBatteryMutation({auth,user,kind:batteryRoute.kind,body,ledger:batteryLedger(db)});
+  }else if(auth){
     if(auth.identify(req)?.username!==user.username)throw createHttpError(401,'AUTH_REQUIRED');
     if(containsCredentialText(body))throw createHttpError(400,'SYNTHETIC_DATA_REQUIRED');
     body=authorizeMutation({db,auth,user,pathname,body,id:orgId,action});
   }
   const clientKey=keyFor(req);
+  if(batteryRoute&&clientKey===null)throw createHttpError(400,'IDEMPOTENCY_KEY_REQUIRED');
   const key=auth&&clientKey!==null?createHash('sha256').update(canonicalJson([user.username,clientKey])).digest('hex'):clientKey;
   const fingerprint=key===null?null:createHash('sha256').update(canonicalJson({method:'POST',pathname,query:[...url.searchParams.entries()].sort(),body,generation:reset?null:generationFor(db)})).digest('hex');
   const operation=async()=>{
     if(auth){
       if(auth.identify(req)?.username!==user.username)throw createHttpError(401,'AUTH_REQUIRED');
-      authorizeMutation({db,auth,user,pathname,body,id:orgId,action});
+      if(!batteryRoute)authorizeMutation({db,auth,user,pathname,body,id:orgId,action});
+    }
+    if (batteryRoute) {
+      if(!readiness(db).ready)throw createHttpError(409,'AUDIT_CHAIN_INVALID');
+      authorizeBatteryMutation({auth,user,kind:batteryRoute.kind,body,ledger:batteryLedger(db)});
+      const result=await BATTERY_ACTIONS[batteryRoute.kind](db,body);
+      if(user?.role==='driver'&&batteryRoute.kind==='respond'){
+        const ownCase=getCustody(db,user).cases.find(item=>item.case_id===body.case_id);
+        if(!ownCase)throw createHttpError(503,'MUTATION_RESULT_UNAVAILABLE');
+        return ok({outcome:result.outcome,case_id:body.case_id,case:ownCase});
+      }
+      return ok(result);
     }
     if (reset) {
       const offlineDemo = Object.hasOwn(body, 'offline_demo');
@@ -596,6 +648,12 @@ export async function handleApiRequest(req, res, { db, url, rotateGeneration, id
     // Dashboard
     if (method === 'GET' && pathname === '/api/dashboard') {
       return sendOk(res, getDashboard(db));
+    }
+
+    if (method === 'GET' && pathname === '/api/batteries/custody') {
+      if (url.searchParams.size)throw createHttpError(400,'INVALID_QUERY');
+      if (!readiness(db).ready)throw createHttpError(409,'AUDIT_CHAIN_INVALID');
+      return sendOk(res,getCustody(db,user));
     }
 
     // Stations

@@ -130,11 +130,52 @@ try{
     try {
       await click('#guided-demo-btn');
       await waitFor(async()=>await evaluate(`document.querySelector('#guided-demo-status')?.textContent.includes('external provider')`));
-      if(!(await evaluate(`document.querySelector('#start-guided-demo-btn').disabled&&document.querySelectorAll('[data-demo-destination]:not(:disabled)').length===0`))||active!==activeAfterLaunch)throw Error('Configured provider allowed guided demo activation or navigation');
+      if(!(await evaluate(`document.querySelector('#start-guided-demo-btn').disabled&&document.querySelectorAll('[data-demo-destination]:not(:disabled), [data-demo-track]:not(:disabled)').length===0`))||active!==activeAfterLaunch)throw Error('Configured provider allowed guided demo activation or navigation');
     } finally { CONFIG.LLM_PROVIDER='none';CONFIG.OPENAI_API_KEY=''; }
     if(events.some(event=>event.method==='Runtime.exceptionThrown'))throw Error('Guided demo browser exception');
     guidedResults.push({width,activation:'PASS',explicit_approval:'PASS',prior_history_preserved:'PASS',guide_destinations:14,locked_partner:'PASS',blocked_closure:'PASS',provider_blocked:'PASS',responsive:'PASS',escape_focus:'PASS'});
     console.log(`BROWSER_GUIDED_DEMO PASS width=${width}: fresh verified generation, retained original checksum, responsive guide, role links, blocked closure and configured provider.`);
+  }
+  for(const width of [320,1440]){
+    const db=initDatabase(':memory:');seedDatabase(db);
+    const server=createLocalHttpServer(createApp({db,logger:()=>{}}));await new Promise(r=>server.listen(0,'127.0.0.1',r));servers.push([server,db]);
+    const origin=`http://127.0.0.1:${server.address().port}`;origins.add(origin);
+    await cdp('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    events.length=0;await cdp('Page.navigate',{url:origin+'/#ops'});
+    const present=selector=>waitFor(()=>evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`));
+    const click=selector=>waitFor(()=>evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el||el.disabled||el.hidden||!el.getClientRects().length)return false;el.click();return true;})()`));
+    const submit=(selector,fields)=>waitFor(()=>evaluate(`(()=>{const form=document.querySelector(${JSON.stringify(selector)}),button=form?.querySelector('button[type=submit]');if(!button||button.disabled)return false;for(const [name,value] of Object.entries(${JSON.stringify(fields)})){const field=form.elements[name];if(!field)return false;if(field.type==='checkbox')field.checked=value;else field.value=value;field.dispatchEvent(new Event('change',{bubbles:true}));}if(!form.checkValidity())return false;button.click();return true;})()`));
+    const screen=async name=>{
+      const valid=await evaluate(`(()=>{const view=document.querySelector('#app-view');const controls=[...view.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea,select')].filter(x=>x.getClientRects().length);return document.documentElement.scrollWidth<=innerWidth&&document.body.scrollWidth<=innerWidth&&controls.every(el=>(el.getAttribute('aria-label')||el.innerText||el.labels?.[0]?.innerText||el.getAttribute('placeholder')||'').trim())&&!view.querySelector('.error-banner');})()`);
+      if(!valid)throw Error('Battery track layout or controls failed '+name+' width '+width);
+      const shot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});fs.writeFileSync(path.join(folder,`${name}-${width}.png`),Buffer.from(shot.data,'base64'));
+    };
+    await click('#guided-demo-btn');await click('[data-demo-track="allocate"]');
+    await present('#battery-allocation-form');await submit('#battery-allocation-form',{station_id:'STN-NCR-04',driver_id:'demo-driver',trip_km:'25',load:'light'});
+    await present('[data-allocation-outcome="ALLOCATED"]');
+    const allocated=db.prepare("SELECT id FROM batteries WHERE status='ISSUED'").get()?.id;if(!allocated)throw Error('Actual allocation not recorded');
+    await screen('battery-allocation');
+    await submit('#battery-allocation-form',{station_id:'STN-NCR-02',driver_id:'demo-other',trip_km:'120',load:'heavy'});await present('[data-allocation-outcome="NO_MATCH"]');
+    if(db.prepare("SELECT count(*) n FROM batteries WHERE status='ISSUED'").get().n!==1)throw Error('No-match modified issued stock');
+    await click('.track-tab[data-track="custody"]');await present('#battery-handover-form');
+    await submit('#battery-handover-form',{battery_id:allocated,from_holder:'station:STN-NCR-04',to_holder:'repair:demo-tech',condition:'OK',respondent:'demo-driver',note:'Synthetic mismatch observation'});
+    await present('[data-case-status="OPEN"]');await present('#battery-case-evidence-form');
+    await submit('#battery-case-evidence-form',{note:'Synthetic custody receipt reviewed'});
+    await waitFor(()=>evaluate("document.querySelector('#custody-case-detail')?.textContent.includes('Synthetic custody receipt reviewed')"));
+    if(!(await evaluate("document.querySelector('#battery-case-close-form button[type=submit]').disabled")))throw Error('Closure allowed before response');
+    await screen('battery-custody');
+    await click('.role-tab[data-role="driver"]');await click('.track-tab[data-track="custody"]');await present('#battery-case-response-form');
+    if(await evaluate("Boolean(document.querySelector('#battery-handover-form,#battery-case-evidence-form,#battery-case-close-form'))"))throw Error('Driver exposed staff mutations');
+    await submit('#battery-case-response-form',{note:'Synthetic driver response to evidence'});await present('[data-case-status="RESPONDED"]');
+    await click('.role-tab[data-role="ops"]');await click('.track-tab[data-track="custody"]');await present('#battery-case-close-form');
+    await submit('#battery-case-close-form',{resolution:'MISMATCH_CORRECTED',note:'Synthetic Operations reviewed both sides',reviewed:true});
+    await present('[data-case-status="CLOSED"]');
+    await submit('#battery-handover-form',{battery_id:allocated,from_holder:'driver:demo-driver',to_holder:'station:STN-NCR-04',condition:'OK',respondent:'demo-driver',note:'Synthetic recorded return after case review'});
+    await waitFor(()=>evaluate("document.querySelector('#custody-status')?.textContent.includes('Handover recorded')"));
+    if(db.prepare('SELECT status FROM batteries WHERE id=?').get(allocated)?.status!=='QUARANTINE'||!verifyAuditChain(db).valid||!verifyAuditHistory(db).valid)throw Error('Custody postcondition failed');
+    await screen('battery-custody-closed');
+    if(events.some(event=>event.method==='Runtime.exceptionThrown'))throw Error('Battery track browser exception');
+    console.log(`BROWSER_BATTERY_TRACKS PASS width=${width}: allocation, no suitable pack, mismatch, evidence, invited response, Ops closure and quarantined return.`);
   }
   fs.writeFileSync(path.join(folder,'guided-demo-result.json'),JSON.stringify(guidedResults,null,2));
   fs.writeFileSync(path.join(folder,'result.json'),JSON.stringify(results,null,2));console.log('BROWSER_EVIDENCE',folder);

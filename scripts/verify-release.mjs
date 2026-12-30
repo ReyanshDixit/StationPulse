@@ -57,6 +57,11 @@ measure('recovery_audit',()=>{
   requireValue(chain.replayed_states.map(item=>item.state).join(',')==='CLOSED,ESCALATED,CLOSED,TECH_ASSIGNED','scenario outcomes changed');
   return {audit_events:chain.total_events,semantic_histories:chain.semantic_history.total_incidents,states:chain.replayed_states};
 });
+measure('battery_track_workflows',()=>{
+  const report=JSON.parse(successful(node(['scripts/simulate-battery-tracks.mjs','--json'])));
+  requireValue(report.ok===true&&report.allocation.estimated_range_km>=report.allocation.requested_trip_km&&report.allocation.idempotent_replay===true&&report.allocation.no_suitable==='NO_MATCH'&&report.custody.mismatch_caught===true&&report.custody.evidence_count>0&&report.custody.response_recorded===true&&report.custody.premature_closure_denied===true&&report.custody.case_status==='CLOSED'&&report.custody.final_stock_status!=='READY'&&report.audit_chain.valid===true&&report.audit_chain.semantic_history===true,'battery allocation or custody demonstration failed');
+  return {allocation:report.allocation,custody:report.custody,audit_chain:report.audit_chain};
+});
 measure('bounded_capacity',()=>{
   const report=JSON.parse(successful(node(['scripts/benchmark-capacity.mjs']))),model=report.sameKeyModel,http=report.httpBurst;
   requireValue(model.attempts===40000&&model.executions===1&&model.pendingBeforeRelease<=17&&http.attempts===256&&http.outcomes['201']===30&&http.outcomes['429']===226&&http.committedMutations===1&&http.auditValid===true,'bounded capacity invariant failed');
@@ -96,9 +101,9 @@ if(!env.CHROMIUM_BIN||!fs.existsSync(env.CHROMIUM_BIN)){
 }else{
   measure('demo_browser',()=>{
     const output=successful(node(['scripts/verify-role-ui.mjs']));
-    const cells=(output.match(/^\{"role":/gm)||[]).length,guided=(output.match(/BROWSER_GUIDED_DEMO PASS width=/g)||[]).length;
-    requireValue(cells===16&&guided===2&&/FAILED_CELLS 0/.test(output)&&/BROWSER_HAPPY_PATH PASS/.test(output)&&/BROWSER_LOCKED_ROLE PASS/.test(output),'browser evidence missing or failed');
-    return {role_viewport_cells:cells,guided_activation_cells:guided,full_workflow:true};
+    const cells=(output.match(/^\{"role":/gm)||[]).length,guided=(output.match(/BROWSER_GUIDED_DEMO PASS width=/g)||[]).length,batteryTracks=(output.match(/BROWSER_BATTERY_TRACKS PASS width=/g)||[]).length;
+    requireValue(cells===16&&guided===2&&batteryTracks===2&&/FAILED_CELLS 0/.test(output)&&/BROWSER_HAPPY_PATH PASS/.test(output)&&/BROWSER_LOCKED_ROLE PASS/.test(output),'browser evidence missing or failed');
+    return {role_viewport_cells:cells,guided_activation_cells:guided,battery_track_cells:batteryTracks,full_workflow:true};
   });
   measure('organization_browser',()=>{
     const output=successful(node(['scripts/verify-organization-ui.mjs']));

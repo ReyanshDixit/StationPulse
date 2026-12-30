@@ -92,5 +92,5 @@ export function createOrganizationAuth({file,publicDir=CONFIG.PUBLIC_DIR,now=()=
     report('organization_login_success');
     return {mode:'organization',authenticated:true,user:account.user};
   }
-  return Object.freeze({identify,session,login,logout,verifyPublicRoot:root=>assertOutsidePublicPath(file,root,'Organization account file'),isTechnician:username=>accounts.get(username)?.user.role==='technician',snapshot:()=>{prune();return Object.freeze({sessions:sessions.size,activeKdf:active,attempts:attempts.length});}});
+  return Object.freeze({identify,session,login,logout,verifyPublicRoot:root=>assertOutsidePublicPath(file,root,'Organization account file'),isTechnician:username=>accounts.get(username)?.user.role==='technician',hasAccount:(username,role)=>accounts.has(username)&&(role===undefined||accounts.get(username).user.role===role),snapshot:()=>{prune();return Object.freeze({sessions:sessions.size,activeKdf:active,attempts:attempts.length});}});
 }
