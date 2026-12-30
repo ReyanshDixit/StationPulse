@@ -10,7 +10,7 @@ Use Node.js 22.16.0 or later; no npm install, API key, or external service is ne
 npm run demo
 ```
 
-This creates a fresh, retained sibling database generation, starts the loopback server with deterministic offline fallback regardless of inherited provider configuration, and prints the actual database path and URL. Stop with Ctrl+C; the generated database remains available for review. Use `PORT` to select another local port if necessary.
+This creates a fresh, retained sibling database generation, starts the loopback server with deterministic offline fallback regardless of inherited provider configuration, and prints the actual database path and URL. For an explicitly loaded local configuration file, use `npm run demo:configured`; both demo commands force the provider off and clear both provider keys in their process. See the [configuration guide](configuration.md) for preflight, blank credentials and file precedence. Stop with Ctrl+C; the generated database remains available for review. Use `PORT` to select another local port if necessary.
 
 For explicit seed/start control, run the following in a POSIX-compatible shell. The temporary directory keeps the demonstration separate from any existing StationPulse data.
 
@@ -34,6 +34,10 @@ curl -fsS http://127.0.0.1:3000/api/audit/verify
 The API envelope should report `ok: true`. Readiness and audit validation are separate from the readiness of an individual bay. An invalid audit must prevent recovery mutations. The `HOST` setting remains loopback-only; do not expose this app using a public tunnel, proxy, or external listener.
 
 ## 2. Demonstrate three recovery paths
+
+Open **Demo mode** from any role workspace to see the guided walkthrough. It checks the effective engine and audit before enabling scenario links. In Operations, **Start fresh demo** explicitly confirms a separate seeded generation and changes the active simulation for all tabs using that local server. The guide opens again after the server confirms history was retained and the new audit is valid; the generation ID is displayed. You can also follow the walkthrough in your current offline simulation, particularly immediately after starting with `npm run demo`.
+
+Follow the role links for each scenario in order. The guide does not execute a check, assign a technician, fabricate evidence, approve verification, or close an incident on your behalf. Every action and human confirmation remains an explicit simulated interaction. The external-provider case disables the guided workflow, and the API refuses an offline-only activation before rotation. For a configured external engine, open a separate terminal and start `PORT=3001 npm run demo` (use any free loopback port), then follow the guide there. The original process configuration is unaffected.
 
 The seed data contains five synthetic stations and three initial incidents. The fixture names, descriptions and observed timestamps are created by [`src/db/seed.js`](../src/db/seed.js), not imported from real stations. The `sim://` references are fictional evidence identifiers, not real photos or recordings. Every simulated action must follow the deterministic [recovery contract](RECOVERY-CONTRACT.md) and current server gates.
 
@@ -117,12 +121,14 @@ The JSON report includes the absolute new `db_path`, `previous_db_exists`, `prev
 STATIONPULSE_DB_PATH="/path/from/reset/stationpulse.db" STATIONPULSE_LLM_PROVIDER=none npm start
 ```
 
-The old file is never used as the new generation. Rerunning `npm run seed` on a valid populated generation skips rather than appends duplicate fixtures. Both CLI seed and server startup inspect an existing database read-only first. An unrelated, empty-unowned, partial or aliased file is refused before schema writes. A valid populated generation is skipped without rewriting it; if its audit or required seed anchors are invalid, preserve it and create a new generation instead. A failure initializing a newly allocated generation may leave its new directory for inspection; the prior generation is never deleted or opened by CLI reset.
+The old file is never used as the new generation. Restarting or resetting an owned generation keeps new generations as siblings in its canonical family instead of nesting fresh generations inside the currently selected database directory. Retained owned legacy nested generations count toward the same bounded limit of 16; the 17th is rejected without deleting or pruning history. The directory count and allocation are not globally atomic across independent server processes, so give each independent experiment its own storage family. Rerunning `npm run seed` on a valid populated generation skips rather than appends duplicate fixtures. Both CLI seed and server startup inspect an existing database read-only first. An unrelated, empty-unowned, partial or aliased file is refused before schema writes. A valid populated generation is skipped without rewriting it; if its audit or required seed anchors are invalid, preserve it and create a new generation instead. A failure initializing a newly allocated generation may leave its new directory for inspection; the prior generation is never deleted or opened by CLI reset.
 
 ## Troubleshooting
 
 | Symptom | Safe next action |
 |---|---|
+| Demo guide unavailable or external provider configured | Inspect the displayed offline and audit status. Start a separate local offline process with a free port; do not bypass the API guard. |
+| Configuration check fails | Use the [configuration guide](configuration.md), correct the indicated setting without printing credentials, and rerun preflight. |
 | SQLite APIs missing or startup fails on old Node | Check `node --version` and use Node 22.16.0+ (current Node 22 or 24). |
 | Address already in use | Stop your own prior demo process, or choose another loopback `PORT` and adjust browser/API URLs. Do not bind publicly. |
 | `ready` is false or audit is invalid | Preserve the old database for diagnosis; start a new isolated generation. Do not bypass validation. |
@@ -135,3 +141,5 @@ The old file is never used as the new generation. Rerunning `npm run seed` on a 
 ## Explicit limitations
 
 This is a local synthetic prototype: no physical station integration, real user authentication, dispatch gateway, external storage anchoring, distributed queue or production capacity guarantee. Seed examples are not field measurements. An incident marked `CLOSED` means the simulated gates passed, not that actual hardware is safe. See the [scale design](scale-design.md), the [measured capacity experiment](capacity-evidence.json), and the [REST contract](CONTRACT.md) for boundaries and API details.
+
+For screenshots and measured browser and regression evidence, see [Reproducible simulation verification](DEMO-VERIFICATION.md#guided-demo-and-configuration-extension).

@@ -149,4 +149,5 @@ export const api = {
   },
   verifyAudit: () => request('GET', '/api/audit/verify'),
   resetDemo: () => request('POST', '/api/demo/reset', { actor_role: 'ops', confirmation: 'CREATE_NEW_SIMULATION' }),
+  startGuidedDemo: () => request('POST', '/api/demo/reset', { actor_role: 'ops', confirmation: 'CREATE_NEW_SIMULATION', offline_demo: true }),
 };

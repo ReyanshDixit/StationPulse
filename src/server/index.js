@@ -1,4 +1,4 @@
-import { CONFIG } from '../config.js';
+import { CONFIG, getConfiguredEngineName } from '../config.js';
 import { closeDb, initDatabase, setDb, verifyAuditChain } from '../db/database.js';
 import { seedDatabase, preflightSeedTarget, assertSeedTargetUnchanged } from '../db/seed.js';
 import { createApp } from './app.js';
@@ -13,12 +13,7 @@ setDb(db);
 
 const seedResult = seedDatabase(db, { skipIfPopulated: true });
 const auditStatus = verifyAuditChain(db);
-const engine =
-  CONFIG.LLM_PROVIDER === 'openai' && CONFIG.OPENAI_API_KEY
-    ? 'llm-openai'
-    : CONFIG.LLM_PROVIDER === 'gemini' && CONFIG.GEMINI_API_KEY
-      ? 'llm-gemini'
-      : 'deterministic-fallback';
+const engine = getConfiguredEngineName();
 
 const app = createApp({ db, publicDir: CONFIG.PUBLIC_DIR, dbPath: CONFIG.DB_PATH, onGenerationChange: setDb });
 const server = createLocalHttpServer(app);

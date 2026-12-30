@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { CONFIG } from '../config.js';
+import { assertOutsidePublicPath } from '../shared/local-path-policy.js';
 import { initDatabase, appendAuditEvent, refreshStationStatus, safeJsonParse, verifyAuditChain, verifyAuditHistory, withTransaction } from './database.js';
 
 function isoMinutesAgo(mins, base = Date.now()) {
@@ -12,8 +13,9 @@ function isoMinutesAgo(mins, base = Date.now()) {
 const SEED_TABLES=['stations','bays','batteries','telemetry_snapshots','incidents','evidence','check_executions','verification_checks','human_confirmations','handoffs','agent_runs','tool_invocations','audit_events'];
 const SEED_STATIONS=['STN-NCR-01','STN-NCR-02','STN-NCR-03','STN-NCR-04','STN-NCR-05'];
 const SEED_SCENARIOS=[['inc_seed_1001','INC-1001','STN-NCR-01'],['inc_seed_1002','INC-1002','STN-NCR-02'],['inc_seed_1003','INC-1003','STN-NCR-03']];
-const GENERATION_PREFIX='stationpulse-generation-';
-const GENERATION_LIMIT=16;
+export const GENERATION_PREFIX='stationpulse-generation-';
+export const GENERATION_LIMIT=16;
+const GENERATION_NAME=/^stationpulse-generation-[A-Za-z0-9]{6}$/;
 
 function validateReferenceTime(now) {
   if(!Number.isSafeInteger(now)||![now-120*60000,now+11*60000].every(ms=>Number.isFinite(new Date(ms).getTime())&&/^\d{4}-/.test(new Date(ms).toISOString()))) throw new Error('Seed reference time must be a valid integer epoch in milliseconds');
@@ -358,6 +360,7 @@ function schemaObjects(db) {
 export function preflightSeedTarget(dbPath=CONFIG.DB_PATH) {
   if(typeof dbPath!=='string'||!dbPath.trim())throw new Error('A valid simulation database path is required');
   if(dbPath===':memory:')return {db_path:dbPath,exists:false,result:null};
+  assertOutsidePublicPath(dbPath,CONFIG.PUBLIC_DIR,'Simulation database');
   const resolved=path.resolve(dbPath),stat=existingPath(resolved);
   if(!stat)return {db_path:resolved,exists:false,result:null};
   if(!stat.isFile()||stat.nlink!==1)throw new Error('Configured simulation path is not an ordinary database file with one link');
@@ -385,16 +388,53 @@ export function assertSeedTargetUnchanged(preflight) {
   if((!preflight.exists&&current)||(preflight.exists&&(!current?.isFile()||current.nlink!==1||current.dev!==preflight.dev||current.ino!==preflight.ino))) throw new Error('Configured database changed after preflight; retry without modifying it');
 }
 
+function ownedGenerationDirectory(directory) {
+  if(!GENERATION_NAME.test(path.basename(directory)))return false;
+  const directoryStat=existingPath(directory);
+  if(!directoryStat?.isDirectory())return false;
+  const fileStat=existingPath(path.join(directory,'stationpulse.db'));
+  if(!fileStat?.isFile()||fileStat.nlink!==1)return false;
+  if(typeof process.getuid==='function'){
+    const uid=process.getuid();
+    if(directoryStat.uid!==uid||fileStat.uid!==uid||(directoryStat.mode&0o777)!==0o700||(fileStat.mode&0o777)!==0o600)return false;
+  }
+  return true;
+}
+
+export function generationBase(canonicalFile) {
+  let base=path.dirname(canonicalFile);
+  if(path.basename(canonicalFile)!=='stationpulse.db')return base;
+  while(ownedGenerationDirectory(base))base=path.dirname(base);
+  return base;
+}
+
+export function retainedGenerationCount(base) {
+  let count=0;
+  const pending=[base];
+  while(pending.length&&count<GENERATION_LIMIT){
+    const parent=pending.pop();
+    for(const entry of fs.readdirSync(parent,{withFileTypes:true})){
+      if(!entry.isDirectory()||!entry.name.startsWith(GENERATION_PREFIX))continue;
+      count++;
+      if(count>=GENERATION_LIMIT)return count;
+      const directory=path.join(parent,entry.name);
+      if(ownedGenerationDirectory(directory))pending.push(directory);
+    }
+  }
+  return count;
+}
+
 export function createFreshDemoGeneration(dbPath=CONFIG.DB_PATH,{now=Date.now()}={}) {
   validateReferenceTime(now);
   if(typeof dbPath!=='string'||!dbPath.trim()||dbPath===':memory:')throw new Error('A disk simulation path is required for a new generation');
+  assertOutsidePublicPath(dbPath,CONFIG.PUBLIC_DIR,'Simulation database');
   const absolute=path.resolve(dbPath);
   fs.mkdirSync(path.dirname(absolute),{recursive:true});
-  const base=fs.realpathSync(path.dirname(absolute));
-  const previous=path.join(base,path.basename(absolute));
+  const previous=path.join(fs.realpathSync(path.dirname(absolute)),path.basename(absolute));
   const previousStat=existingPath(previous);
   if(previousStat&&!previousStat.isFile())throw new Error('Configured simulation path is not an ordinary database file');
-  const retained=fs.readdirSync(base,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&entry.name.startsWith(GENERATION_PREFIX)).length;
+  const base=generationBase(previous);
+  const retained=retainedGenerationCount(base);
   if(retained>=GENERATION_LIMIT)throw new Error('Generation retention limit reached; preserve existing history before starting another database');
   const directory=fs.mkdtempSync(path.join(base,GENERATION_PREFIX));
   fs.chmodSync(directory,0o700);

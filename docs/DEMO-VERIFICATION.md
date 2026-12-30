@@ -24,7 +24,7 @@ Baseline: GitHub main `008fd02504254faa62f6f61ba3c521c5d21f6c69` from merged har
 
 [Actual pure JSON simulation output](demo-simulation-evidence.json). The default demo seeds three initial incidents; an additional synthetic safety incident is created by the simulation to test intake and assignment. Final persisted states: INC-1001 CLOSED, INC-1002 ESCALATED, INC-1003 CLOSED, INC-1004 TECH_ASSIGNED. Simulated elapsed times are observations, not real restoration SLA.
 
-## Verification results
+## Original local milestone verification (e169d2e)
 
 - Full offline `npm test`: **183/183** passed, zero skips or failures; three repeated final candidate runs (549 executions). 23 additions: 11 seed lifecycle, 2 demo launcher, 3 simulation CLI and 7 actual HTTP scenario tests.
 - Independent verifier and critic both PASS. Separate verifier independently recomputed exact v1 hashes, seed replay, fixed-time determinism, last-event rollback, prior-generation compatibility and preserved bytes; actual seed/reset/demo loopback and provider-disabled behavior, pure JSON and all 183 tests. Whole frozen source/README/runbook fingerprint before/after identical `b843444e4db536b5f2e0ef8a58477d210c6bb5a7b097926161f98da3be0f01da`. Independent critic reproduced existing unrelated SQLite schema mutation before preflight, then confirmed it and direct helper/alias cases corrected; 183/183 independent full test run and simulation pass.
@@ -35,4 +35,34 @@ Baseline: GitHub main `008fd02504254faa62f6f61ba3c521c5d21f6c69` from merged har
 
 ## Remaining boundaries
 
-This is reproducible local software, not a deployed station control system. The preflight is not a security boundary against an arbitrary hostile local filesystem owner racing file replacement; concurrent independent process retention checks and complete storage-loss durability are not guaranteed. CLI reset preserves old data but does not claim the old chain was opened or assessed. For a structurally older incompatible database, keep it and use a new generation; no migration or history rewrite is attempted. Real authentication, actual devices, live provider, distributed storage and load testing against real external traffic remain unverified. Hosted Phase 5 CI has not run because this milestone is locally merged only. Do not proceed to the final release gate without separate authorization.
+This is reproducible local software, not a deployed station control system. The preflight is not a security boundary against an arbitrary hostile local filesystem owner racing file replacement; concurrent independent process retention checks and complete storage-loss durability are not guaranteed. CLI reset preserves old data but does not claim the old chain was opened or assessed. For a structurally older incompatible database, keep it and use a new generation; no migration or history rewrite is attempted. Real authentication, actual devices, live provider, distributed storage and load testing against real external traffic remain unverified. The original local milestone had not yet been pushed at the time of its verification; the extended candidate is reviewed separately below. Do not proceed to the final release gate without separate authorization.
+
+## Guided demo and configuration extension
+
+The rescan started from the verified local milestone `e169d2e`. The prior complete suite was reproduced (183/183 tests, 42 audit events); its result remains a baseline rather than a claim about the extended code.
+
+- **Demo mode:** The visible control opens a guided walkthrough from every role. Only an offline, audit-valid simulation with an explicit Operations confirmation may create a fresh generation. The current simulation is switched for this local process; its previous files and verified history are retained. Navigation links never submit check outcomes, approve handoffs or close incidents on the user's behalf.
+- **Configuration:** `.env.example` leaves both provider keys blank. The explicit configured commands accept a bounded allowlisted local file and environment overrides. Preflight returns a non-secret engine/status summary without database writes or network calls. The guided activation request uses the same effective-provider decision as `/api/health`; a configured external engine cannot enter the offline workflow. Standard reset remains compatible.
+- **Fresh audit:** Resuming a generated database previously nested future resets beneath it, bypassing the intended family cap. The shared canonical family resolver and regression tests preserve the earlier history and count legacy nested generations toward 16. Help or invalid demo arguments no longer create files. Configuration and database location checks, non-clobber setup instructions, and static asset confinement prevent accidental secret/database delivery through the local web server. Supported asset types are still public, so never put secrets in `public/`.
+- **Browser evidence:** actual Chromium on the local Mac: 16/16 existing role × viewport cells and guided activation at 320 and 1440 px; all 14 navigation controls, explicit confirmation, original database checksum preserved, Escape restores focus, safety-locked partner has no check form, blocked closure remains blocked, configured provider disables guide actions, zero browser exceptions/external requests. Existing happy-path and locked-role end-to-end checks also passed.
+
+| Guided demo opened on mobile | Fresh verified demo on desktop |
+|---|---|
+| ![Guided demo at 320px](assets/guided-demo-mobile.png) | ![Activated guided demo at 1440px](assets/guided-demo-desktop.png) |
+
+See [configuration and secret handling](configuration.md) and the [guided demo runbook](demo-runbook.md) for the exact local commands, role walkthrough, failure checks, and prerequisites before organizational deployment. No real provider key, external service call or physical station integration was used. Passing the synthetic demo does not prove production readiness. No final release gate or deployment has been started.
+
+### Extended candidate verification
+
+| Verification | Result |
+|---|---|
+| `npm test` (Node 24.21.0, Intel Mac, offline) | 204/204 pass, no failures or skips; 21 additional regressions beyond `e169d2e`. Independent verifier and critic both repeated the complete suite: 204/204 each. |
+| `node --check` for every source/test JS and MJS, `git diff --check` | Exit 0. |
+| `npm run config:check -- --config-file .env.example` | Exit 0; deterministic fallback, no credential required, no provider network or database test, `production_ready: false`. |
+| `npm --silent run simulate -- --json` | Exit 0, 42 audit events and 4 valid semantic histories; all expected closure and rejection paths retained. |
+| `node scripts/benchmark-capacity.mjs` | Exit 0; 40,000 modeled same-key attempts bounded at 17 retained pending, one execution; actual 256 loopback HTTP requests: 30×201 (29 replay), 226×429, one committed audit mutation. Not a production load claim. |
+| `CHROMIUM_BIN=... node scripts/verify-role-ui.mjs` | Exit 0; 16/16 role cells, 2/2 guided activation widths, zero external browser requests/overflow/errors, 5.58:1 minimum sampled normal-text contrast. Independent browser run also passed. |
+| Frozen domain, state machine, audit encoding, SQL, shared schemas and recovery contract | Exact diff empty relative to the original local milestone. Configuration input validation changed; numeric defaults remain unchanged. |
+| Documentation and credential scan | All 55 local Markdown targets resolved; no credential-pattern matches. `.env`, `.env.local`, `.env.production` ignored; blank example intentionally tracked. |
+
+Independent verifier and critic: **PASS**. Frozen 94-file source and evidence fingerprint before and after independent verification: `e30217b761f9fef4a2caee42408cec7132d01aecdc79a39dd353102826097224` (this final evidence paragraph is an append-only documentation update after the review). The critic independently reproduced and checked config-path isolation for `.env`, `.txt`, and `.json` files, symlink aliases and static denials. The final PR must also pass its exact-head hosted CI. No live provider, native phone, distributed deployment or physical station test performed.

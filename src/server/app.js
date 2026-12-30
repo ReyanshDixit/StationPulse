@@ -31,6 +31,7 @@ function pathStat(root, relative, indexAllowed = true) {
   let file = root;
   let stat;
   for (const part of relative.split('/').filter(Boolean)) {
+    if (part.startsWith('.')) throw perimeterError(403, 'PATH_DENIED', 'Invalid path.');
     file = path.join(file, part);
     try { stat = fs.lstatSync(file); } catch (err) {
       if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
@@ -57,6 +58,12 @@ function serveStaticFile(req, res, publicDir, pathname) {
       res.end('Not Found');
       return;
     }
+    const ext = path.extname(filename).toLowerCase();
+    if (!Object.hasOwn(MIME_TYPES, ext)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
     const canonical = fs.realpathSync(filename);
     if (!canonical.startsWith(root + path.sep) || canonical !== filename) {
       throw perimeterError(403, 'PATH_DENIED', 'Invalid path.');
@@ -68,9 +75,8 @@ function serveStaticFile(req, res, publicDir, pathname) {
       fs.realpathSync(filename) !== canonical) {
       throw perimeterError(403, 'PATH_DENIED', 'Invalid path.');
     }
-    const ext = path.extname(filename).toLowerCase();
     res.writeHead(200, {
-      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Content-Type': MIME_TYPES[ext],
       'Content-Length': stat.size,
       'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
     });
