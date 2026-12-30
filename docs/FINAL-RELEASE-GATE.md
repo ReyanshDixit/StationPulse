@@ -60,3 +60,25 @@ The runner executes only fixed commands, with bounded time/output, offline provi
 ## Release boundary
 
 Local release gate and production promotion are separate. Real deployment, authenticated physical identity/SSO/MFA, tenant/resource isolation, distributed storage/admission, deployed traffic and recovery, independent physical safety assessment and genuine qualified operational approval are still unverified. The [equipment assurance checker](equipment-readiness.md) is designed to return blocked; no approval or hardware interface can be created from a manifest. Do not publicly expose the local listener or connect real equipment. Use the [deployment rehearsal guide](organization-deployment.md) and [demo runbook](demo-runbook.md). Roll back a code regression using a protected PR and a verified retained snapshot; preserve the database, marker, private account configuration and audit provenance, never rewrite history.
+
+## Actual convergence and release decision
+
+The clean candidate `2ffb0eb206b1901a9bb5beee33f0d5dd6dc02cec` passed the new executable gate and independent rerun. The [machine-readable local evidence](final-release-evidence.json) records the actual candidate run, not a hypothetical result. Final test counts increased from 228 to 238 (+10); zero failures/skips. Independent verifier reproduced the exact 116-file fingerprint `0489bb9f825aef3fa6c93554a08e790197b65a9c6c4bc0dc7a4797c5b3d9c12b` before and after verification. Independent critic also passed 238/238 and a persisted database probe (adverse aggregate evidence followed by healthy samples, then close/reopen database: old proof still blocked). The evidence report is appended after source freeze; no source change follows the independent review.
+
+| Check | Measured result |
+|---|---|
+| Clean candidate and committed diff | PASS; exact SHA and clean 116-file snapshot. |
+| Syntax | PASS; 81 tracked JS/MJS files. No standalone lint/typecheck configured. |
+| Full tests | PASS; 238/238 across 32 test files, none skipped/failed. |
+| Simulated recovery and audit | PASS; 42 hash-chain events and four valid semantic histories; two closures, one escalation and one technician assignment, no real actions. |
+| Capacity | PASS; 40,000 logical same-key attempts bounded to 17 retained pending and one execution; real 256 loopback requests, 30 accepted (29 replay), 226 throttled, one audit mutation, valid chain. Not 40,000 real users. |
+| Configuration/dependencies/credentials | PASS; blank credential example, offline preflight, `npm ls --all --json` only the package itself, zero direct dependencies and no lockfile, zero tracked credential-pattern matches. No external advisory/runtime/OS certification. |
+| Local links | PASS; 79 resolved at frozen candidate. External reference audit separately checked existing links; direct 18 HTTP 200, IEC/ISO pages verified via official retrieval after direct timeout/403; new official action links verified by release tags. No claim of future external URL availability. |
+| Demo browser | PASS; 16/16 role/viewports and 2/2 guided demo activations, actual simulated happy and locked paths. |
+| Authenticated browser | PASS; 2/2 viewport workflows (320,1440), invalid login, both newly reproduced cross-tab races denied, assigned-role gating, logout and audit, no external calls. |
+| Equipment fail-closed | PASS as a negative software assertion; 18 missing independent evidence fields, hardware disabled, equipment certification **BLOCKED**. |
+| Independent review | Verifier PASS (11/11 gate checks; 62.355 seconds), critic PASS (238/238 plus disk probe), no unexplained blocker within local synthetic scope. |
+
+Gate runner: exit 0 in 62.813 seconds, 11/11 checks passed. **A01–A20 pass for the scoped local simulated prototype** on the exact verified software candidate; hosted exact-head CI and merged rescan are required by the release PR workflow. **Production promotion: NO-GO** pending genuine equipment scope assessment, authoritative independently verified conformity evidence and separate operational approval, real identity and network architecture, deployment-specific capacity, security, backups/recovery and human sign-off. This is a local prototype gate, not approval of any hardware, legal conformity, live provider, distributed service, or actual deployment.
+
+No further local defect was reported after the independent final cycle; no production gate was bypassed. Six worker tracks, peak four implementation workers, bounded verification; no paid compute. No publication, deployment, competition submission or release tag.

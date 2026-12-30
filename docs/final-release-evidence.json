@@ -1,0 +1,144 @@
+{
+  "commit": "2ffb0eb206b1901a9bb5beee33f0d5dd6dc02cec",
+  "mode": "local-synthetic-prototype",
+  "local_verification": "PASS",
+  "production_release": "BLOCKED_INDEPENDENT_REVIEW_AND_DEPLOYMENT_REQUIRED",
+  "checks": [
+    {
+      "name": "git_snapshot",
+      "status": "PASS",
+      "duration_ms": 75,
+      "evidence": {
+        "commit": "2ffb0eb206b1901a9bb5beee33f0d5dd6dc02cec",
+        "tracked_files": 116,
+        "clean": true
+      }
+    },
+    {
+      "name": "javascript_syntax",
+      "status": "PASS",
+      "duration_ms": 8094,
+      "evidence": {
+        "checked": 81
+      }
+    },
+    {
+      "name": "offline_tests",
+      "status": "PASS",
+      "duration_ms": 33821,
+      "evidence": {
+        "files": 32,
+        "total": 238,
+        "passed": 238,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "name": "recovery_audit",
+      "status": "PASS",
+      "duration_ms": 721,
+      "evidence": {
+        "audit_events": 42,
+        "semantic_histories": 4,
+        "states": [
+          {
+            "code": "INC-1001",
+            "state": "CLOSED"
+          },
+          {
+            "code": "INC-1002",
+            "state": "ESCALATED"
+          },
+          {
+            "code": "INC-1003",
+            "state": "CLOSED"
+          },
+          {
+            "code": "INC-1004",
+            "state": "TECH_ASSIGNED"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bounded_capacity",
+      "status": "PASS",
+      "duration_ms": 2026,
+      "evidence": {
+        "logical_attempts": 40000,
+        "retained_pending": 17,
+        "local_http_attempts": 256,
+        "outcomes": {
+          "201": 30,
+          "429": 226
+        },
+        "mutation_count": 1,
+        "audit_valid": true
+      }
+    },
+    {
+      "name": "configuration_and_dependency_review",
+      "status": "PASS",
+      "duration_ms": 162,
+      "evidence": {
+        "direct_dependencies": 0,
+        "credential_template": "blank",
+        "preflight": "offline",
+        "npm_advisory_scan": "not applicable to empty package dependency manifest; runtime/OS not audited"
+      }
+    },
+    {
+      "name": "tracked_credential_patterns",
+      "status": "PASS",
+      "duration_ms": 46,
+      "evidence": {
+        "matches": 0,
+        "scope": "tracked files only; heuristic, not a full secret audit"
+      }
+    },
+    {
+      "name": "local_documentation_links",
+      "status": "PASS",
+      "duration_ms": 3,
+      "evidence": {
+        "resolved": 79,
+        "scope": "local files; no claim about external network availability or anchors"
+      }
+    },
+    {
+      "name": "demo_browser",
+      "status": "PASS",
+      "duration_ms": 13023,
+      "evidence": {
+        "role_viewport_cells": 16,
+        "guided_activation_cells": 2,
+        "full_workflow": true
+      }
+    },
+    {
+      "name": "organization_browser",
+      "status": "PASS",
+      "duration_ms": 4727,
+      "evidence": {
+        "authenticated_widths": 2
+      }
+    },
+    {
+      "name": "equipment_claim_fail_closed",
+      "status": "PASS",
+      "duration_ms": 114,
+      "evidence": {
+        "expected_status": "BLOCKED_INDEPENDENT_REVIEW_REQUIRED",
+        "missing_fields": 18,
+        "hardware_enabled": false
+      }
+    }
+  ],
+  "duration_ms": 62813,
+  "limitations": [
+    "No independent equipment certification, real hardware, public hosting, SSO/MFA or production load test.",
+    "No standalone lint/typecheck configuration in this Javascript-only repository; syntax and behavior tests run.",
+    "An automated gate is not independent human or operational approval."
+  ]
+}
