@@ -58,3 +58,15 @@ The first exercises Track 1 and Track 2 via actual loopback HTTP on an in-memory
 ## Compact interface preview
 
 [Allocation, desktop](assets/battery-allocation-1440.png) · [Custody, mobile](assets/battery-custody-320.png) · [Partner, desktop](assets/partner-1440.png). Screenshots depict synthetic local demo records only.
+
+## Local verification
+
+Frozen implementation commit `5d9aec1180783b3dc836e694395eb900c9610025`: [full release runner output](three-track-verification.json). All 12 local checks passed, including 271/271 tests (33 new relative to baseline), 91 syntax checks, 86 resolved local documentation links, zero heuristic credential-pattern matches, 16 role viewport checks (320/393/768/1440 CSS pixels), two guided demo activations, two complete battery-track browser scenarios and two authenticated organization browser widths. The sampled normal-text contrast minimum was 5.41:1, with no horizontal page overflow in the 16 role viewport checks.
+
+| Challenge | Verified local result | Remaining gap |
+|---|---|---|
+| Track 1 | PASS: 25 km light-load request selected BAT-113, modeled 53 km; 120 km heavy-load request returned NO_MATCH; idempotent replay and atomic issuance; impossible forged range rejected even through direct mutation and hash-valid history replay. | Illustrative model; no measured real pack range or physical swap latency. |
+| Track 2 | PASS: mismatch, evidence, named response, early closure denied, Operations closure, return remains quarantined; 22 audit events and valid custody replay. | No real custody chain, external evidence verification or field dispute process. |
+| Track 3 | PASS: original 42 audit events and four semantic incident histories; safety and closure paths unchanged. | Equipment certification, physical station operation and independent operational approval. |
+
+The bounded capacity workload recorded 40,000 logical repeated attempts with one execution and at most 17 retained pending entries, plus 256 local HTTP requests (30 accepted, 226 explicitly throttled, one committed mutation). This is not a 40,000-client load test. Production deployment remains blocked.

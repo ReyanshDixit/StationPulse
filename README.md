@@ -1,6 +1,6 @@
 <h1 align="center">StationPulse</h1>
 
-<p align="center"><strong>EV swap station fault recovery and service restoration</strong></p>
+<p align="center"><strong>EV battery allocation, custody and station fault recovery</strong></p>
 <p align="center">HackSmart 2.0 · Three challenge workflows · Local, simulation-only prototype</p>
 
 <p align="center">
@@ -39,10 +39,10 @@ StationPulse ties three synthetic workflows to one local inventory and audit tra
 
 | Workspace | Responsibilities |
 |---|---|
-| Operations | View unavailable capacity and incidents, assign a draft handoff, monitor verification, and close an eligible confirmed case. |
-| Station Partner | Submit simulated observations and allowed non-invasive check outcomes while the safety gate permits it. No guided actions are offered on a safety-locked case. |
+| Operations | View unavailable capacity, allocate eligible packs, review custody disputes, assign draft handoffs, monitor verification and close eligible cases. |
+| Station Partner | Allocate eligible packs, record custody handovers and submit permitted non-invasive check outcomes. No guided actions are offered on a safety-locked case. |
 | Technician | Work on assigned simulated cases, record repair evidence, and initiate verification in the permitted state. |
-| Driver | Inspect nearby eligible alternatives and telemetry freshness without modifying incidents or reserving packs. |
+| Driver | Inspect nearby eligible alternatives and telemetry freshness, review their own custody cases and respond when named; cannot modify incidents or reserve packs. |
 
 <h2 align="center">Architecture</h2>
 
@@ -52,6 +52,8 @@ flowchart TD
     API --> ACCESS["Demo role controls or organization authentication · authorization"]
     ACCESS --> MUT["Bounded mutation replay · request IDs"]
     MUT --> SVC["Incident and station services"]
+    MUT --> BAT["Battery allocation and custody services"]
+    BAT --> DB
     SVC --> FSM["Deterministic state machine"]
     SVC --> SAFE["Safety, verification and closure gates"]
     SVC --> ORCH["Five recovery streams"]
