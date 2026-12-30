@@ -5,7 +5,7 @@ import { parseEnv } from 'node:util';
 import { assertOutsidePublicPath } from '../src/shared/local-path-policy.js';
 
 const allowed = new Set([
-  'HOST', 'PORT', 'STATIONPULSE_DB_PATH', 'STATIONPULSE_LLM_PROVIDER', 'OPENAI_API_KEY', 'GEMINI_API_KEY',
+  'HOST', 'PORT', 'STATIONPULSE_DB_PATH', 'STATIONPULSE_MODE', 'STATIONPULSE_AUTH_FILE', 'STATIONPULSE_LLM_PROVIDER', 'OPENAI_API_KEY', 'GEMINI_API_KEY',
   'STATIONPULSE_LLM_TIMEOUT_MS', 'MAX_TELEMETRY_AGE_MS', 'MAX_VERIFICATION_CHECK_AGE_MS', 'DUPLICATE_REPORT_WINDOW_MS',
 ]);
 const limit = 65536;
@@ -55,13 +55,14 @@ function applyConfiguration(text) {
 }
 
 const [action, option, filename, ...rest] = process.argv.slice(2);
-if (!['check', 'start', 'demo'].includes(action) || rest.length || (option !== undefined && (option !== '--config-file' || !filename))) {
-  console.error('Usage: node scripts/configured.mjs <check|start|demo> [--config-file <file>]');
+if (!['check', 'start', 'demo', 'organization'].includes(action) || rest.length || (option !== undefined && (option !== '--config-file' || !filename))) {
+  console.error('Usage: node scripts/configured.mjs <check|start|demo|organization> [--config-file <file>]');
   process.exitCode = 2;
 } else {
   try {
     applyConfiguration(readConfiguration(filename ? path.resolve(filename) : path.join(root, '.env')));
     if (action === 'demo') {
+      if (process.env.STATIONPULSE_MODE === 'organization' || process.env.STATIONPULSE_AUTH_FILE) throw new Error('Organization configuration cannot be used by the demo launcher. Use an independent simulation configuration.');
       process.env.STATIONPULSE_LLM_PROVIDER = 'none';
       process.env.OPENAI_API_KEY = '';
       process.env.GEMINI_API_KEY = '';
@@ -69,18 +70,29 @@ if (!['check', 'start', 'demo'].includes(action) || rest.length || (option !== u
     const { CONFIG, getConfiguredProvider, getConfiguredEngineName } = await import('../src/config.js');
     const { loopbackBindHost } = await import('../src/server/perimeter.js');
     const host = loopbackBindHost(CONFIG.HOST);
+    if (action === 'organization' && (!filename || CONFIG.MODE !== 'organization')) throw new Error('Organization startup requires --config-file and STATIONPULSE_MODE=organization.');
+    if (action === 'start' && CONFIG.MODE === 'organization') throw new Error('Organization startup requires npm run organization:start with the explicit configuration.');
+    let storageStatus;
+    if (CONFIG.MODE === 'organization') {
+      const { createOrganizationAuth } = await import('../src/server/auth.js');
+      createOrganizationAuth({ file: CONFIG.AUTH_FILE });
+      const { organizationStorage } = await import('../src/shared/organization-storage.js');
+      process.umask(0o077);
+      storageStatus = organizationStorage({ dbPath: CONFIG.DB_PATH, publicDir: CONFIG.PUBLIC_DIR, authFile: CONFIG.AUTH_FILE, initialize: action === 'organization', allowUnmarked: action === 'check' });
+    }
     if (action === 'check') {
       const configured = CONFIG.LLM_PROVIDER;
       const effective = getConfiguredProvider();
       const { ADAPTER_LIMITS } = await import('../src/agent/llm-adapter.js');
       console.log(JSON.stringify({
-        ok: true, mode: 'simulation', host, port: CONFIG.PORT,
+        ok: true, mode: CONFIG.MODE === 'organization' ? 'organization-rehearsal' : 'simulation', host, port: CONFIG.PORT,
         storage: CONFIG.DB_PATH === ':memory:' ? 'memory' : process.env.STATIONPULSE_DB_PATH ? 'custom-file' : 'default-file',
         configured_provider: configured, effective_engine: getConfiguredEngineName(),
         credential_status: configured === 'none' ? 'not-required' : effective === 'none' ? 'missing-offline-fallback' : 'present-not-validated',
         llm_timeout_ms: Math.min(CONFIG.LLM_TIMEOUT_MS, ADAPTER_LIMITS.timeoutCeilingMs),
         freshness: { max_telemetry_age_ms: CONFIG.MAX_TELEMETRY_AGE_MS, max_verification_check_age_ms: CONFIG.MAX_VERIFICATION_CHECK_AGE_MS, duplicate_report_window_ms: CONFIG.DUPLICATE_REPORT_WINDOW_MS },
         provider_network_test: 'not-run', database_test: 'not-run', production_ready: false,
+        ...(storageStatus ? { organization_storage: storageStatus.state, account_file: 'validated', equipment_certified: false } : {}),
       }, null, 2));
     } else if (action === 'demo') {
       const { startDemo } = await import('./start-demo.mjs');
@@ -89,7 +101,7 @@ if (!['check', 'start', 'demo'].includes(action) || rest.length || (option !== u
       await import('../src/server/index.js');
     }
   } catch (error) {
-    const known = /^(?:Configuration file |Simulation database |Invalid, duplicate |Invalid configuration value |Invalid positive integer configuration: |Invalid local server port\.|Invalid STATIONPULSE_LLM_PROVIDER: |Invalid credential format: |StationPulse must bind to )/.test(error?.message || '');
+    const known = /^(?:Configuration file |Simulation database |Invalid, duplicate |Invalid configuration value |Invalid positive integer configuration: |Invalid local server port\.|Invalid STATIONPULSE_MODE: |Invalid organization account file\.|Organization |Invalid STATIONPULSE_LLM_PROVIDER: |Invalid credential format: |StationPulse must bind to )/.test(error?.message || '');
     console.error(known ? error.message : 'Configuration or startup failed. Check the local setup and database ownership; no configuration values were logged.');
     process.exitCode = 1;
   }

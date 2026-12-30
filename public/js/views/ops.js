@@ -31,8 +31,9 @@ const SYMPTOM_OPTIONS = [
   { id: 'network_drop', label: 'Telemetry offline' },
 ];
 
-export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', reporterRole = 'ops', onCreated }) {
+export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', reporterRole = 'ops', authenticatedUser = null, onCreated }) {
   const actualRole=reporterRole==='partner'?'partner':'ops';
+  const reporterName=authenticatedUser?.username || (actualRole==='ops'?'Simulated Ops':'Simulated partner');
   if(!stations.length)return;
   defaultStationId=stations.find(s=>s.id===defaultStationId)?.id||stations[0].id;
   const stationOptions = stations
@@ -105,13 +106,13 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
 
       <div class="form-field">
         <label class="form-label" for="nf-role">Reporter Role</label>
-        <input class="input" id="nf-role" value="${actualRole==='ops'?'Simulated Operations':'Simulated Partner'}" readonly />
+        <input class="input" id="nf-role" value="${actualRole==='ops'?'Operations':'Partner'}" readonly />
         <input type="hidden" name="reporter_role" value="${actualRole}" />
       </div>
 
       <div class="form-field form-field--full">
         <label class="form-label" for="nf-reporter">Reporter Name</label>
-        <input class="input" id="nf-reporter" name="reporter_name" type="text" required minlength="2" maxlength="80" value="${actualRole==='ops'?'Simulated Ops':'Simulated partner'}" />
+        <input class="input" id="nf-reporter" name="reporter_name" type="text" required minlength="2" maxlength="80" value="${escapeHtml(reporterName)}"${authenticatedUser?' readonly':''} />
       </div>
 
       <div class="form-field form-field--full">
@@ -193,7 +194,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
         form.title.value = 'Simulated B1 charger blinking amber with no charge current';
         form.description.value = 'Synthetic B1 charger fault, amber status recorded. No smoke, burning smell, or visible damage in the fixture.';
         form.reporter_role.value = actualRole;
-        form.reporter_name.value = actualRole==='ops'?'Simulated Ops':'Simulated partner';
+        form.reporter_name.value = reporterName;
         form.force_new.checked = false;
         forceReason.style.display = 'none';
         setSymptoms(['no_current', 'amber_blink', 'single_bay']);
@@ -204,7 +205,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
         form.title.value = 'Bay B2 still not charging pack';
         form.description.value = 'Second report for Sector 18 Hub Bay B2 not drawing charge current. Pack SOC remains stuck and amber LED blinks.';
         form.reporter_role.value = actualRole;
-        form.reporter_name.value = actualRole==='ops'?'Simulated Ops':'Simulated partner';
+        form.reporter_name.value = reporterName;
         form.force_new.checked = false;
         forceReason.style.display = 'none';
         setSymptoms(['no_current', 'amber_blink']);
@@ -215,7 +216,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
         form.title.value = 'Burnt odor and smoke wisps from Bay B2 charger';
         form.description.value = 'Synthetic hazard reported: burnt odor and smoke in simulated Bay B2 charger fixture.';
         form.reporter_role.value = actualRole;
-        form.reporter_name.value = actualRole==='ops'?'Simulated Ops':'Simulated partner';
+        form.reporter_name.value = reporterName;
         form.force_new.checked = false;
         forceReason.style.display = 'none';
         setSymptoms(['burnt_odor', 'mains_trip', 'overheat']);
@@ -243,7 +244,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
       title: form.title.value.trim(),
       description: form.description.value.trim(),
       reporter_role: actualRole,
-      reporter_name: form.reporter_name.value.trim(),
+      reporter_name: authenticatedUser ? reporterName : form.reporter_name.value.trim(),
       symptoms,
     };
     if (actualRole==='ops'&&form.force_new.checked) {
@@ -569,7 +570,7 @@ export async function renderOpsView(container, ctx) {
     container.querySelector('#ops-new-fault-btn')?.addEventListener('click', () => {
       if(mutationPending||!guard.current(ticket)||!chainValid)return;
       openNewFaultModal({
-        stations,
+        stations, authenticatedUser:ctx.authenticatedUser,
         onCreated: (res) => {
           loadAndRender();
           if (res?.incident) ctx.openIncident(res.incident.id || res.incident.code);

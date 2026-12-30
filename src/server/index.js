@@ -6,7 +6,18 @@ import { createLocalHttpServer, loopbackBindHost } from './perimeter.js';
 
 const bindHost = loopbackBindHost(CONFIG.HOST);
 if (!Number.isInteger(CONFIG.PORT) || CONFIG.PORT < 0 || CONFIG.PORT > 65535) throw new Error('Invalid local server port.');
+let auth, organizationFresh = false;
+if (CONFIG.MODE === 'organization') {
+  const { createOrganizationAuth } = await import('./auth.js');
+  auth = createOrganizationAuth({ file: CONFIG.AUTH_FILE });
+  const { organizationStorage } = await import('../shared/organization-storage.js');
+  process.umask(0o077);
+  const storage = organizationStorage({ dbPath: CONFIG.DB_PATH, publicDir: CONFIG.PUBLIC_DIR, authFile: CONFIG.AUTH_FILE });
+  CONFIG.DB_PATH = storage.dbPath;
+  organizationFresh = storage.fresh;
+}
 const preflight=preflightSeedTarget();
+if (CONFIG.MODE === 'organization' && !organizationFresh && !preflight.result) throw new Error('Organization database is unpopulated behind its existing storage marker; preserve it and require manual recovery.');
 assertSeedTargetUnchanged(preflight);
 const db = initDatabase(preflight.db_path);
 setDb(db);
@@ -15,7 +26,7 @@ const seedResult = seedDatabase(db, { skipIfPopulated: true });
 const auditStatus = verifyAuditChain(db);
 const engine = getConfiguredEngineName();
 
-const app = createApp({ db, publicDir: CONFIG.PUBLIC_DIR, dbPath: CONFIG.DB_PATH, onGenerationChange: setDb });
+const app = createApp({ db, auth, publicDir: CONFIG.PUBLIC_DIR, dbPath: CONFIG.DB_PATH, onGenerationChange: setDb });
 const server = createLocalHttpServer(app);
 
 let shuttingDown = false;
@@ -47,7 +58,7 @@ server.listen(CONFIG.PORT, bindHost, () => {
   console.log('  StationPulse — Track 3 Recovery Control Plane');
   console.log(line);
   console.log(`  URL      : http://${bindHost === '::1' ? '[::1]' : bindHost}:${server.address().port}`);
-  console.log(`  Mode     : simulation (zero external deps)`);
+  console.log(`  Mode     : ${CONFIG.MODE === 'organization' ? 'authenticated single-organization synthetic rehearsal (not equipment-certified)' : 'simulation (zero external deps)'}`);
   console.log(`  Engine   : ${engine}`);
   console.log('  Storage  : local simulation database');
   console.log(`  Seed     : ${seedResult.seeded ? `seeded (${seedResult.stations} stations, ${seedResult.incidents} incidents)` : 'skipped (already populated)'}`);

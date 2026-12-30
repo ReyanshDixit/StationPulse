@@ -32,7 +32,7 @@ export function recommendedChecks(bundle) {
   return (bundle.approved_checks || []).filter(check=>ids.has(check.id)&&check.recommended===true&&check.matches_category===true);
 }
 
-export function deriveViewPolicy(bundle,role,now=Date.now()) {
+export function deriveViewPolicy(bundle,role,now=Date.now(),authenticatedUser=null) {
   const inc=bundle?.incident||{};
   const transitions=Array.isArray(bundle?.allowed_transitions)?bundle.allowed_transitions:[];
   const verified=bundle?.verification_checks?.[0] || null;
@@ -41,7 +41,8 @@ export function deriveViewPolicy(bundle,role,now=Date.now()) {
   const active=Boolean(inc.id)&&inc.state!=='CLOSED';
   const mutationsAllowed=active&&bundle?.guided_check_gate?.audit_valid===true;
   const isPartner=role==='partner', isOps=role==='ops', isTech=role==='tech';
-  const assigned=Boolean(handoff?.assigned_tech_name && ['ASSIGNED','IN_PROGRESS'].includes(handoff.status));
+  const hasAssignment=Boolean(handoff?.assigned_tech_name && ['ASSIGNED','IN_PROGRESS'].includes(handoff.status));
+  const assigned=hasAssignment&&(!isTech||!authenticatedUser||(authenticatedUser.role==='technician'&&handoff.assigned_tech_name===authenticatedUser.username));
   const checkList=recommendedChecks(bundle);
   const scopedFresh=scopedTelemetryFresh(bundle,now);
   const observed=Date.parse(verified?.observed_at);
@@ -54,7 +55,7 @@ export function deriveViewPolicy(bundle,role,now=Date.now()) {
   const canApprove=Boolean(canReview&&proofFresh&&bundle?.verification_gate?.allowed===true&&bundle?.verification_gate?.is_fresh===true);
   return {
     role:isTech?'technician':role,
-    active,mutationsAllowed,handoff,assigned,scopedFresh,checkList,exactId,canReview,canApprove,
+    active,mutationsAllowed,handoff,hasAssignment,assigned,scopedFresh,checkList,exactId,canReview,canApprove,
     canInfo:mutationsAllowed&&isPartner,
     canCheck:mutationsAllowed&&isPartner&&!inc.safety_locked&&inc.state==='GUIDED_CHECKS'&&scopedFresh&&bundle?.guided_check_gate?.allowed===true&&checkList.length>0,
     canAssign:mutationsAllowed&&isOps&&inc.state==='ESCALATED'&&handoff?.status==='DRAFT',

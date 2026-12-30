@@ -1,4 +1,5 @@
-import { api } from './api.js';
+import { api, resetClientSession, setAuthenticationRequiredHandler, setClientPrincipal } from './api.js';
+import { normalizeSession, sessionWorkspace, sameSession, sessionIdentity } from './auth-session.js';
 import { closeActiveModal, escapeHtml, openModal, renderErrorBanner, renderLoading, toast, truncHash, isAuditValid } from './components.js';
 import { renderOpsView } from './views/ops.js';
 import { renderPartnerView } from './views/partner.js';
@@ -15,6 +16,10 @@ const readinessDot = document.getElementById('readiness-dot');
 const readinessText = document.getElementById('readiness-text');
 const resetDemoBtn = document.getElementById('reset-demo-btn');
 const guidedDemoBtn = document.getElementById('guided-demo-btn');
+const roleNav = document.querySelector('.role-tabs');
+const workspaceActions = document.getElementById('workspace-actions');
+const identityChip = document.getElementById('session-identity');
+const signOutBtn = document.getElementById('sign-out-btn');
 const roleTabs = [...document.querySelectorAll('.role-tab')];
 const roles = ['ops', 'partner', 'tech', 'driver'];
 let navigation = 0;
@@ -22,6 +27,12 @@ let auditRequest = 0;
 let readyRequest = 0;
 let resetPending = false;
 let auditChecking = false;
+let session = null;
+let knownMode = null;
+let authOperation = false;
+let sessionRequest = 0;
+const canOpenWorkspace = () => session?.mode === 'demo' || (session?.mode === 'organization' && session.authenticated);
+const organizationMode = () => session?.mode === 'organization';
 const state = { lastRole: 'ops', selectedPartnerStationId: 'STN-NCR-01', selectedDriverStationId: 'STN-NCR-02' };
 
 function updateAuditBadge(chainStatus) {
@@ -33,6 +44,7 @@ function updateAuditBadge(chainStatus) {
 }
 
 async function refreshAuditBadge() {
+  if (!canOpenWorkspace()) return null;
   const seq = ++auditRequest;
   try {
     const chain = await api.verifyAudit();
@@ -49,17 +61,19 @@ async function refreshAuditBadge() {
 }
 
 async function refreshReadiness() {
+  if (!canOpenWorkspace()) return;
+  const label = organizationMode() ? 'Organization' : 'Simulation';
   const seq = ++readyRequest;
   try {
     const ready = await api.getReady();
     if (seq !== readyRequest) return;
-    const available = ready?.status === 'ready' && ready?.mode === 'simulation' && isAuditValid(ready.audit_chain);
+    const available = ready?.status === 'ready' && ['simulation','organization'].includes(ready?.mode) && isAuditValid(ready.audit_chain);
     readinessDot.className = `dot ${available ? 'dot--emerald' : 'dot--amber'}`;
-    readinessText.textContent = available ? 'Simulation · Ready' : 'Simulation · Check status';
+    readinessText.textContent = available ? `${label} · Ready` : `${label} · Check status`;
   } catch (err) {
     if (seq !== readyRequest) return;
     readinessDot.className = 'dot dot--danger';
-    readinessText.textContent = err.status === 503 ? 'Simulation · Blocked' : 'Simulation · Offline';
+    readinessText.textContent = err.status === 503 ? `${label} · Blocked` : `${label} · Offline`;
   }
 }
 
@@ -77,24 +91,29 @@ function parseRoute() {
 function setActiveTab(role) {
   roleTabs.forEach(btn => {
     const active = btn.dataset.role === role;
+    btn.hidden = organizationMode() && !active;
     btn.classList.toggle('is-active', active);
     if (active) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
-  resetDemoBtn.hidden = role !== 'ops';
+  resetDemoBtn.hidden = organizationMode() || role !== 'ops';
+  guidedDemoBtn.hidden = organizationMode();
 }
 
 function navigateRole(role) {
-  const target = `#${roles.includes(role) ? role : 'ops'}`;
+  const allowed = sessionWorkspace(session, role);
+  if (!allowed || !canOpenWorkspace()) return;
+  const target = `#${allowed}`;
   if (window.location.hash === target) renderCurrentRoute({ moveFocus: true });
   else window.location.hash = target;
 }
 
 function makeContext(seq, locationHash, role) {
-  const isCurrent = () => navigation === seq && window.location.hash === locationHash && !resetPending;
+  const isCurrent = () => canOpenWorkspace() && navigation === seq && window.location.hash === locationHash && !resetPending;
   return Object.freeze({
     isCurrent,
     get lastRole() { return role; },
+    get authenticatedUser() { return organizationMode() ? session.user : null; },
     get selectedPartnerStationId() { return state.selectedPartnerStationId; },
     set selectedPartnerStationId(val) { if (isCurrent()) state.selectedPartnerStationId = val; },
     get selectedDriverStationId() { return state.selectedDriverStationId; },
@@ -107,11 +126,17 @@ function makeContext(seq, locationHash, role) {
 }
 
 async function renderCurrentRoute({ moveFocus = false, preserveModal = false } = {}) {
-  if (resetPending) return;
+  if (resetPending || !canOpenWorkspace()) return;
   const seq = ++navigation;
+  let route = parseRoute();
+  const permitted = sessionWorkspace(session, route.type === 'role' ? route.role : state.lastRole);
+  if (!permitted) return;
+  if (organizationMode() && ((route.type === 'role' && route.role !== permitted) || (route.type === 'incident' && permitted === 'driver'))) {
+    route = { type: 'role', role: permitted };
+    window.history.replaceState(null, '', `#${permitted}`);
+  }
   const hash = window.location.hash;
-  const route = parseRoute();
-  if (route.type === 'role') state.lastRole = route.role;
+  if (route.type === 'role' || organizationMode()) state.lastRole = permitted;
   const role = state.lastRole;
   if (!preserveModal) closeActiveModal();
   setActiveTab(role);
@@ -141,7 +166,7 @@ document.getElementById('brand-home').addEventListener('click', e => { e.prevent
 document.getElementById('skip-to-main').addEventListener('click', e => { e.preventDefault(); viewRoot.focus(); });
 
 auditBadgeBtn.addEventListener('click', async () => {
-  if (auditChecking || resetPending) return;
+  if (!canOpenWorkspace() || auditChecking || resetPending) return;
   auditChecking = true;
   const seq = navigation;
   auditBadgeBtn.setAttribute('aria-busy', 'true');
@@ -176,7 +201,7 @@ auditBadgeBtn.addEventListener('click', async () => {
 });
 
 async function executeNewSimulation(modal, btn, guided = false) {
-  if (resetPending || btn.disabled || state.lastRole !== 'ops') return;
+  if (!canOpenWorkspace() || organizationMode() || resetPending || btn.disabled || state.lastRole !== 'ops') return;
   const label = btn.textContent;
   resetPending = true;
   btn.disabled = true;
@@ -224,7 +249,7 @@ async function executeNewSimulation(modal, btn, guided = false) {
 }
 
 function followDemoDestination(destination, modal) {
-  if (!destination || resetPending) return;
+  if (!destination || !canOpenWorkspace() || organizationMode() || resetPending) return;
   modal.close();
   if (destination.station && destination.role === 'partner') state.selectedPartnerStationId = destination.station;
   if (destination.station && destination.role === 'driver') state.selectedDriverStationId = destination.station;
@@ -236,7 +261,7 @@ function followDemoDestination(destination, modal) {
 }
 
 async function openGuidedDemo(generation = null) {
-  if (resetPending || auditChecking) return;
+  if (!canOpenWorkspace() || organizationMode() || resetPending || auditChecking) return;
   const seq = navigation;
   const modal = openModal({
     title: 'Guided demo', maxWidth: '720px',
@@ -278,7 +303,7 @@ async function openGuidedDemo(generation = null) {
 }
 
 resetDemoBtn.addEventListener('click', () => {
-  if (resetPending || auditChecking || state.lastRole !== 'ops') return;
+  if (!canOpenWorkspace() || organizationMode() || resetPending || auditChecking || state.lastRole !== 'ops') return;
   const modal = openModal({
     title: 'Start a new simulation?', maxWidth: '460px',
     bodyHtml: `<p class="secondary">Create a separate seeded simulation for the three demo scenarios. The previous database and audit history will be retained; this does not erase or overwrite them.</p><p class="text-sm secondary">Operations approval is required. No real station or technician is affected.</p>`,
@@ -290,6 +315,164 @@ resetDemoBtn.addEventListener('click', () => {
 
 guidedDemoBtn.addEventListener('click', () => openGuidedDemo());
 
+function clearWorkspace() {
+  resetClientSession();
+  ++navigation; ++auditRequest; ++readyRequest; ++sessionRequest;
+  resetPending = false;
+  auditChecking = false;
+  closeActiveModal(true);
+  document.getElementById('toast-root').replaceChildren();
+  roleNav.hidden = true;
+  workspaceActions.hidden = true;
+  identityChip.hidden = true;
+  identityChip.textContent = '';
+  signOutBtn.hidden = true;
+  state.lastRole = 'ops';
+  state.selectedPartnerStationId = 'STN-NCR-01';
+  state.selectedDriverStationId = 'STN-NCR-02';
+  readinessText.textContent = 'Checking session';
+  auditBadgeText.textContent = 'Audit unavailable';
+  viewRoot.replaceChildren();
+  viewRoot.setAttribute('aria-busy', 'false');
+}
+
+function showLocked(message, { login = false, retrySignOut = false } = {}) {
+  clearWorkspace();
+  window.history.replaceState(null, '', '#signin');
+  viewRoot.innerHTML = `<section class="auth-card panel"><div class="stack-md">
+    <h1 class="page-title">${login ? 'Organization sign in' : 'Workspace locked'}</h1>
+    <p class="secondary">${login ? 'Use your assigned organization account to continue. Equipment and telemetry in this environment are simulated.' : 'A verified session is required before this workspace can display station records.'}</p>
+    <p id="auth-status" role="status" class="text-sm secondary">${escapeHtml(message || '')}</p>
+    ${login ? `<form id="organization-login" method="post" class="stack-md">
+      <label class="form-label" for="auth-username">Username</label>
+      <input class="input" id="auth-username" name="username" autocomplete="username" required minlength="2" maxlength="64" autocapitalize="none" spellcheck="false" />
+      <label class="form-label" for="auth-password">Password</label>
+      <input class="input" id="auth-password" name="password" type="password" autocomplete="current-password" required minlength="15" maxlength="128" />
+      <button type="submit" class="btn btn--primary">Sign in</button>
+    </form>` : `<button type="button" class="btn btn--primary" id="auth-retry">${retrySignOut ? 'Retry sign out' : 'Check connection'}</button>`}
+    <p class="text-xs secondary">For an isolated offline walkthrough, run the separate demo process. Organization mode does not reset incident history or control physical equipment.</p>
+  </div></section>`;
+  if (login) {
+    const form = document.getElementById('organization-login');
+    form.addEventListener('submit', submitLogin);
+    form.elements.username.focus({ preventScroll: true });
+  } else {
+    const retry = document.getElementById('auth-retry');
+    retry.addEventListener('click', retrySignOut ? signOut : () => checkSession({ explicit: true }));
+    retry.focus({ preventScroll: true });
+  }
+}
+
+function applySession(next, message = '') {
+  if (!next) return false;
+  if (knownMode === 'organization' && next.mode !== 'organization') {
+    session = null;
+    showLocked('The server mode changed. Have an administrator verify the configuration before reloading.');
+    return false;
+  }
+  knownMode = next.mode;
+  if (next.mode === 'organization' && !next.authenticated) {
+    session = next;
+    showLocked(message, { login: true });
+    return true;
+  }
+  if (sameSession(session, next) && !workspaceActions.hidden) return true;
+  clearWorkspace();
+  session = next;
+  if (organizationMode()) {
+    setClientPrincipal(session.user.username);
+    identityChip.textContent = sessionIdentity(session);
+    identityChip.hidden = false;
+    signOutBtn.hidden = false;
+  }
+  roleNav.hidden = false;
+  workspaceActions.hidden = false;
+  setActiveTab(sessionWorkspace(session, parseRoute().role));
+  refreshAuditBadge();
+  renderCurrentRoute({ moveFocus: organizationMode() });
+  return true;
+}
+
+async function checkSession({ explicit = false } = {}) {
+  if (authOperation) return;
+  const ticket = ++sessionRequest;
+  try {
+    const next = normalizeSession(await api.getSession());
+    if (ticket !== sessionRequest || authOperation) return;
+    if (!next) throw new Error('Invalid session response');
+    if (sameSession(session, next) && (canOpenWorkspace() && !workspaceActions.hidden || !canOpenWorkspace() && !explicit)) return;
+    applySession(next, session?.authenticated && !next.authenticated ? 'Your session ended. Sign in again.' : '');
+  } catch {
+    if (ticket !== sessionRequest || authOperation) return;
+    session = null;
+    showLocked('Unable to verify the local session. Check the connection and try again.');
+  }
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+  if (authOperation || knownMode !== 'organization' || canOpenWorkspace()) return;
+  const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  authOperation = true;
+  ++sessionRequest;
+  const control = form.querySelector('button[type="submit"]');
+  control.disabled = true;
+  form.setAttribute('aria-busy', 'true');
+  const status = document.getElementById('auth-status');
+  status.textContent = 'Signing in…';
+  try {
+    let password = form.elements.password.value;
+    form.elements.password.value = '';
+    let operation;
+    try { operation = api.login(form.elements.username.value, password); }
+    finally { password = ''; }
+    await operation;
+    const next = normalizeSession(await api.getSession());
+    if (!next || next.mode !== 'organization' || !next.authenticated) throw new Error('Session unavailable');
+    applySession(next);
+  } catch (err) {
+    if (form.isConnected) {
+      status.textContent = err.status === 429 ? 'Too many attempts. Wait before trying again.' : 'Sign-in was not confirmed. Check the assigned credentials and try again.';
+      form.elements.password.focus({ preventScroll: true });
+    }
+  } finally {
+    authOperation = false;
+    if (form.isConnected) {
+      form.elements.password.value = '';
+      form.removeAttribute('aria-busy');
+      control.disabled = false;
+    }
+  }
+}
+
+async function signOut() {
+  if (authOperation || knownMode !== 'organization') return;
+  authOperation = true;
+  session = null;
+  clearWorkspace();
+  window.history.replaceState(null, '', '#signin');
+  viewRoot.innerHTML = renderLoading('Signing out…');
+  try { await api.logout(); } catch {}
+  try {
+    const next = normalizeSession(await api.getSession());
+    if (next?.mode !== 'organization' || next.authenticated) throw new Error('Sign-out not confirmed');
+    applySession(next, 'Signed out.');
+  } catch {
+    showLocked('Sign-out could not be confirmed. Retry before accessing another account.', { retrySignOut: true });
+  } finally { authOperation = false; }
+}
+
+setAuthenticationRequiredHandler(reason => {
+  if (organizationMode() && session.authenticated && !authOperation) {
+    session = Object.freeze({ mode: 'organization', authenticated: false, user: null });
+    showLocked(reason==='principal-mismatch'?'The account changed in another tab. Sign in again before continuing.':'Your session ended. Sign in again.', { login: true });
+  }
+});
+signOutBtn.addEventListener('click', signOut);
 window.addEventListener('hashchange', () => renderCurrentRoute({ moveFocus: true }));
-refreshAuditBadge();
-renderCurrentRoute();
+window.addEventListener('focus', () => { if (organizationMode() && session.authenticated) checkSession(); });
+window.addEventListener('pageshow', event => { if (event.persisted) checkSession({ explicit: true }); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && organizationMode() && session.authenticated) checkSession(); });
+setInterval(() => { if (organizationMode() && session.authenticated) checkSession(); }, 30000);
+checkSession({ explicit: true });

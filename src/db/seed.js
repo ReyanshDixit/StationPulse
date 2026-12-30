@@ -4,11 +4,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { CONFIG } from '../config.js';
 import { assertOutsidePublicPath } from '../shared/local-path-policy.js';
+import { assertSimulationStorage } from '../shared/organization-storage.js';
 import { initDatabase, appendAuditEvent, refreshStationStatus, safeJsonParse, verifyAuditChain, verifyAuditHistory, withTransaction } from './database.js';
 
 function isoMinutesAgo(mins, base = Date.now()) {
   return new Date(base - mins * 60 * 1000).toISOString();
 }
+
+const ORGANIZATION_EVENT='ORGANIZATION_STORAGE_INITIALIZED';
+const ORGANIZATION_EVENT_ID='evt_organization_storage_initialized';
+const ORGANIZATION_PAYLOAD=JSON.stringify({mode:'organization',synthetic:true});
+const provenanceError=()=>Object.assign(new Error('Organization storage provenance does not match the configured mode; retain the database without modification.'),{code:'ORGANIZATION_STORAGE_PROVENANCE'});
 
 const SEED_TABLES=['stations','bays','batteries','telemetry_snapshots','incidents','evidence','check_executions','verification_checks','human_confirmations','handoffs','agent_runs','tool_invocations','audit_events'];
 const SEED_STATIONS=['STN-NCR-01','STN-NCR-02','STN-NCR-03','STN-NCR-04','STN-NCR-05'];
@@ -25,6 +31,11 @@ function validateSeededGeneration(db) {
   const invalid=()=>{throw new Error('Existing simulation generation is partial or invalid; retain it and create a new isolated generation');};
   const audit=verifyAuditChain(db),history=verifyAuditHistory(db);
   if(!audit.valid||!history.valid||db.prepare('PRAGMA foreign_key_check').get()) invalid();
+  const provenance=db.prepare('SELECT seq,event_id,incident_id,from_state,to_state,actor_role,actor_name,payload_json FROM audit_events WHERE event_type=? LIMIT 2').all(ORGANIZATION_EVENT);
+  if(CONFIG.MODE==='organization') {
+    const row=provenance[0];
+    if(provenance.length!==1||row.seq!==16||row.event_id!==ORGANIZATION_EVENT_ID||row.incident_id!==null||row.from_state!==null||row.to_state!==null||row.actor_role!=='system'||row.actor_name!=='Organization Storage'||row.payload_json!==ORGANIZATION_PAYLOAD) throw provenanceError();
+  }else if(provenance.length)throw provenanceError();
   const first=db.prepare('SELECT event_type,incident_id,payload_json FROM audit_events WHERE seq=1').get();
   const marker=safeJsonParse(first?.payload_json,{});
   if(first?.event_type!=='SYSTEM_SEEDED'||first.incident_id!==null||marker?.stations!==SEED_STATIONS.length||JSON.stringify(marker?.scenarios)!==JSON.stringify(SEED_SCENARIOS.map(x=>x[1]))) invalid();
@@ -62,8 +73,9 @@ export function seedDatabase(db,{now=Date.now(),skipIfPopulated=true}={}) {
       return {seeded:false,reason:'already_populated',...validated};
     }
     seedEmptyDatabase(db,now);
+    if(CONFIG.MODE==='organization')appendAuditEvent(db,{eventId:ORGANIZATION_EVENT_ID,eventType:ORGANIZATION_EVENT,actorRole:'system',actorName:'Organization Storage',payload:JSON.parse(ORGANIZATION_PAYLOAD),createdAt:new Date(now).toISOString()});
     const validated=validateSeededGeneration(db);
-    if(validated.stations!==5||validated.incidents!==3||validated.audit_events!==15) throw new Error('Seed scenario count validation failed');
+    if(validated.stations!==5||validated.incidents!==3||validated.audit_events!==(CONFIG.MODE==='organization'?16:15)) throw new Error('Seed scenario count validation failed');
     return {seeded:true,...validated};
   });
 }
@@ -361,6 +373,7 @@ export function preflightSeedTarget(dbPath=CONFIG.DB_PATH) {
   if(typeof dbPath!=='string'||!dbPath.trim())throw new Error('A valid simulation database path is required');
   if(dbPath===':memory:')return {db_path:dbPath,exists:false,result:null};
   assertOutsidePublicPath(dbPath,CONFIG.PUBLIC_DIR,'Simulation database');
+  if(CONFIG.MODE==='simulation')assertSimulationStorage(dbPath);
   const resolved=path.resolve(dbPath),stat=existingPath(resolved);
   if(!stat)return {db_path:resolved,exists:false,result:null};
   if(!stat.isFile()||stat.nlink!==1)throw new Error('Configured simulation path is not an ordinary database file with one link');
@@ -375,6 +388,7 @@ export function preflightSeedTarget(dbPath=CONFIG.DB_PATH) {
     const result=populated?{seeded:false,reason:'already_populated',...validateSeededGeneration(readonly)}:null;
     return {db_path:resolved,exists:true,dev:stat.dev,ino:stat.ino,result};
   } catch(err) {
+    if(err.code==='ORGANIZATION_STORAGE_PROVENANCE')throw err;
     throw new Error('Configured simulation database is partial or invalid, or contains an unrelated schema; existing file was not opened for writing',{cause:err});
   } finally {
     if(referenceDb)referenceDb.close();
@@ -425,8 +439,10 @@ export function retainedGenerationCount(base) {
 }
 
 export function createFreshDemoGeneration(dbPath=CONFIG.DB_PATH,{now=Date.now()}={}) {
+  if(CONFIG.MODE!=='simulation')throw new Error('Organization storage cannot be used by the demo or reset launcher');
   validateReferenceTime(now);
   if(typeof dbPath!=='string'||!dbPath.trim()||dbPath===':memory:')throw new Error('A disk simulation path is required for a new generation');
+  assertSimulationStorage(dbPath);
   assertOutsidePublicPath(dbPath,CONFIG.PUBLIC_DIR,'Simulation database');
   const absolute=path.resolve(dbPath);
   fs.mkdirSync(path.dirname(absolute),{recursive:true});
@@ -456,6 +472,7 @@ if(isCli) {
   let db;
   const args=process.argv.slice(2),reset=args.length===1&&args[0]==='--reset';
   try {
+    if(CONFIG.MODE!=='simulation') throw new Error('Organization storage cannot be seeded or reset through simulation commands');
     if(args.length&&!reset) throw new Error('Usage: npm run seed or npm run reset (no extra arguments)');
     if(reset) console.log(JSON.stringify(createFreshDemoGeneration(),null,2));
     else {

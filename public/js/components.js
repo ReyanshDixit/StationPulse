@@ -236,8 +236,8 @@ export function toast(message, { type = 'success', durationMs = 4500 } = {}) {
 
 let activeModal = null;
 
-export function closeActiveModal() {
-  activeModal?.close();
+export function closeActiveModal(force = false) {
+  activeModal?.close(force);
 }
 
 export function openModal({ title, bodyHtml, footerHtml = '', onClose = null, maxWidth = null }) {
@@ -299,6 +299,7 @@ export function openModal({ title, bodyHtml, footerHtml = '', onClose = null, ma
     }
   }
   function setBusy(val) {
+    if (closed) return;
     busy = Boolean(val);
     dialog.setAttribute('aria-busy', String(busy));
     root.querySelectorAll('[data-modal-close]').forEach(btn => { btn.disabled = busy; });

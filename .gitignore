@@ -8,3 +8,7 @@ data/stationpulse-generation-*/
 !.env.example
 *.log
 .DS_Store
+data/private/
+.stationpulse-organization.json
+accounts.json
+*.accounts.json

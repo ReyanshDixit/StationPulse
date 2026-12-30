@@ -17,6 +17,8 @@
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
     "config:check": "node --disable-warning=ExperimentalWarning scripts/configured.mjs check",
     "start:configured": "node --disable-warning=ExperimentalWarning scripts/configured.mjs start",
-    "demo:configured": "node --disable-warning=ExperimentalWarning scripts/configured.mjs demo"
+    "demo:configured": "node --disable-warning=ExperimentalWarning scripts/configured.mjs demo",
+    "organization:start": "node --disable-warning=ExperimentalWarning scripts/configured.mjs organization",
+    "organization:account": "node scripts/provision-account.mjs"
   }
 }

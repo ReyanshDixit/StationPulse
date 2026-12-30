@@ -18,6 +18,30 @@ const pending = new Map();
 const uncertain = new Map();
 const pendingReads = new Map();
 let readEpoch = 0;
+let sessionEpoch = 0;
+let sessionController = new AbortController();
+let authenticationRequired = null;
+let expectedActor = null;
+
+export function setClientPrincipal(username) {
+  if (username !== null && (typeof username !== 'string' || !/^[a-z][a-z0-9._-]{1,63}$/.test(username))) throw new Error('Invalid principal for this session.');
+  expectedActor = username;
+}
+
+export function setAuthenticationRequiredHandler(handler) {
+  authenticationRequired = typeof handler === 'function' ? handler : null;
+}
+
+export function resetClientSession() {
+  sessionEpoch++;
+  readEpoch++;
+  expectedActor = null;
+  sessionController.abort();
+  sessionController = new AbortController();
+  pending.clear();
+  uncertain.clear();
+  pendingReads.clear();
+}
 const MAX_PENDING_READS = 12;
 const REQUEST_TIMEOUT_MS = 25000;
 const MAX_UNCERTAIN_WRITES = 64;
@@ -38,28 +62,47 @@ function encodeBody(body) {
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 }
 
-async function exchange(method, path, encoded, key) {
-  const opts = { method, headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) };
+async function exchange(method, path, encoded, key, protectedCall = true) {
+  const epoch = sessionEpoch;
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = protectedCall ? AbortSignal.any([timeout, sessionController.signal]) : timeout;
+  const assertSession = () => {
+    if (protectedCall && epoch !== sessionEpoch) throw new ApiError('The session changed. Open the workspace again.', { status: 401, code: 'SESSION_CHANGED' });
+  };
+  const opts = { method, headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store', signal };
   if (encoded !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = encoded;
   }
   if (key) opts.headers['Idempotency-Key'] = key;
+  if (protectedCall && expectedActor !== null) opts.headers['X-StationPulse-Actor'] = expectedActor;
   let res;
   try {
     res = await fetch(path, opts);
   } catch {
+    assertSession();
     throw new ApiError(method === 'GET' || method === 'HEAD' ? 'Unable to load the current StationPulse record. Refresh when the connection is available.' : 'Unable to reach StationPulse. A submitted write may already have completed; retry the same action or check the current record.', {
       status: 0, code: 'NETWORK_ERROR',
     });
   }
+  assertSession();
+  if (protectedCall && res.status === 401) {
+    try { authenticationRequired?.(); } catch {}
+    throw new ApiError('Sign in again to continue.', { status: 401, code: 'AUTHENTICATION_REQUIRED' });
+  }
   let json;
   try { json = await res.json(); } catch {
+    assertSession();
     throw new ApiError(`Unexpected response (HTTP ${res.status}). Verify the current record before changing it.`, { status: res.status, code: 'INVALID_RESPONSE' });
   }
+  assertSession();
   if (!res.ok) {
     const err = json?.ok === false && typeof json.error?.code === 'string' ? json.error : null;
     if (!err) throw new ApiError(`Unexpected response (HTTP ${res.status}). Verify the current record before changing it.`, { status: res.status, code: 'INVALID_RESPONSE' });
+    if (protectedCall && res.status === 403 && err.code === 'AUTH_ACTOR_CHANGED') {
+      try { authenticationRequired?.('principal-mismatch'); } catch {}
+      throw new ApiError('The account changed. Sign in again before submitting another action.', { status: 403, code: 'AUTH_ACTOR_CHANGED' });
+    }
     const retryAfter = res.headers.get('Retry-After');
     const message = err.message || `Request failed with HTTP ${res.status}`;
     throw new ApiError(retryAfter ? `${message} Retry after ${retryAfter} seconds.` : message, {
@@ -73,17 +116,19 @@ async function exchange(method, path, encoded, key) {
 }
 
 function request(method, path, body = undefined) {
+  const epoch = sessionEpoch;
+  const assertCurrent = () => { if (epoch !== sessionEpoch) throw new ApiError('The session changed. Open the workspace again.', { status: 401, code: 'SESSION_CHANGED' }); };
   const write = !['GET', 'HEAD', 'OPTIONS'].includes(method);
   const encoded = body === undefined ? undefined : encodeBody(body);
   if (!write) {
-    const signature = `${readEpoch} ${method} ${path}`;
+    const signature = `${epoch} ${readEpoch} ${method} ${path}`;
     if (pendingReads.has(signature)) return pendingReads.get(signature);
     if (pendingReads.size >= MAX_PENDING_READS) return Promise.reject(new ApiError('Too many active read requests. Try refreshing after the current requests finish.', { status: 429, code: 'READ_QUEUE_LIMIT' }));
-    const operation = exchange(method, path, encoded).finally(() => pendingReads.delete(signature));
+    const operation = exchange(method, path, encoded).then(data=>{ assertCurrent(); return data; }).finally(() => pendingReads.delete(signature));
     pendingReads.set(signature, operation);
     return operation;
   }
-  const signature = `${method} ${path}\n${encoded ?? ''}`;
+  const signature = `${epoch} ${method} ${path}\n${encoded ?? ''}`;
   if (pending.has(signature)) return pending.get(signature);
   const prior = uncertain.get(signature);
   if (prior?.inspectRequired) {
@@ -98,19 +143,24 @@ function request(method, path, body = undefined) {
   const lease = prior || { key: makeKey(), createdAt: Date.now() };
   readEpoch++;
   const operation = exchange(method, path, encoded, lease.key).then(data => {
+    assertCurrent();
     uncertain.delete(signature);
     return data;
   }, err => {
+    if (epoch !== sessionEpoch) throw err;
     if (['IDEMPOTENCY_RESULT_UNAVAILABLE','MUTATION_RESULT_UNAVAILABLE','IDEMPOTENCY_CONFLICT'].includes(err.code) || (err.status >= 500 && err.replayed)) uncertain.set(signature, { ...lease, inspectRequired: true });
     else if (['NETWORK_ERROR', 'INVALID_RESPONSE'].includes(err.code) || (PRE_STORE_TRANSIENT.has(err.code) ? Boolean(prior) : err.status >= 500)) uncertain.set(signature, lease);
     else uncertain.delete(signature);
     throw err;
-  }).finally(() => { pending.delete(signature); readEpoch++; });
+  }).finally(() => { if (epoch === sessionEpoch) { pending.delete(signature); readEpoch++; } });
   pending.set(signature, operation);
   return operation;
 }
 
 export const api = {
+  getSession: () => exchange('GET', '/api/auth/session', undefined, undefined, false),
+  login: (username, password) => exchange('POST', '/api/auth/login', encodeBody({ username, password }), undefined, false),
+  logout: () => exchange('POST', '/api/auth/logout', '{}', undefined, false),
   getHealth: () => request('GET', '/api/health'),
   getReady: () => request('GET', '/api/ready'),
   getCatalog: () => request('GET', '/api/catalog'),

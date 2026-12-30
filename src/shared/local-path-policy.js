@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-function resolveExistingAncestors(input) {
+export function resolveExistingAncestors(input) {
   let current = path.resolve(input);
   const missing = [];
   while (true) {
