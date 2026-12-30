@@ -9,10 +9,14 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server/index.js",
+    "demo": "node --disable-warning=ExperimentalWarning scripts/start-demo.mjs",
     "dev": "node --disable-warning=ExperimentalWarning --watch src/server/index.js",
     "seed": "node --disable-warning=ExperimentalWarning src/db/seed.js",
     "reset": "node --disable-warning=ExperimentalWarning src/db/seed.js --reset",
     "simulate": "node --disable-warning=ExperimentalWarning scripts/simulate.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "config:check": "node --disable-warning=ExperimentalWarning scripts/configured.mjs check",
+    "start:configured": "node --disable-warning=ExperimentalWarning scripts/configured.mjs start",
+    "demo:configured": "node --disable-warning=ExperimentalWarning scripts/configured.mjs demo"
   }
 }

@@ -62,4 +62,4 @@ All parallel work streams MUST build strictly against this contract without alte
 - `POST /api/incidents/:id/close` (body `SCHEMAS.closeIncident`) -> runs `evaluateClosureGate`; returns `409 CLOSURE_GATE_BLOCKED` with full `{ gate }` if ANY predicate fails; on success closes incident, restores safe bays, computes `sim_time_to_restore_min`
 - `GET /api/audit` (query `?incident_id=&limit=`) -> recent append-only audit events + `chain_status`
 - `GET /api/audit/verify` -> full SHA-256 hash chain verification result
-- `POST /api/demo/reset` -> resets and re-seeds DB to the 3 demo scenarios
+- `POST /api/demo/reset` with exactly `{"actor_role":"ops","confirmation":"CREATE_NEW_SIMULATION"}` -> creates and selects a new verified seeded disk generation; retains prior history. For guided demo, add exactly `"offline_demo":true`; an effective external provider is rejected with HTTP 409 `DEMO_REQUIRES_OFFLINE` before rotation. Other extra fields or non-true values are rejected. Existing generation, audit, admission and idempotency checks remain in force.

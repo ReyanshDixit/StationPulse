@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertOutsidePublicPath } from './shared/local-path-policy.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,12 +33,31 @@ export const CONFIG = {
   SWAPS_PER_BAY_PER_HOUR: 4,
 
   // Optional LLM configuration (offline deterministic fallback is always default)
-  LLM_PROVIDER: process.env.STATIONPULSE_LLM_PROVIDER || 'none',
+  LLM_PROVIDER: (process.env.STATIONPULSE_LLM_PROVIDER || 'none').toLowerCase(),
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || '',
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
   LLM_TIMEOUT_MS: Number(process.env.STATIONPULSE_LLM_TIMEOUT_MS || 6000),
 };
 
 for (const name of ["MAX_TELEMETRY_AGE_MS", "MAX_VERIFICATION_CHECK_AGE_MS", "DUPLICATE_REPORT_WINDOW_MS", "LLM_TIMEOUT_MS"]) {
-  if (!Number.isFinite(CONFIG[name]) || CONFIG[name] <= 0) throw new Error(`Invalid positive finite configuration: ${name}`);
+  if (!Number.isSafeInteger(CONFIG[name]) || CONFIG[name] <= 0) throw new Error(`Invalid positive integer configuration: ${name}`);
+}
+
+if (CONFIG.DB_PATH !== ':memory:') assertOutsidePublicPath(CONFIG.DB_PATH, CONFIG.PUBLIC_DIR, 'Simulation database');
+if (!Number.isInteger(CONFIG.PORT) || CONFIG.PORT < 0 || CONFIG.PORT > 65535) throw new Error('Invalid local server port.');
+if (!['none', 'openai', 'gemini'].includes(CONFIG.LLM_PROVIDER)) throw new Error('Invalid STATIONPULSE_LLM_PROVIDER: use none, openai or gemini.');
+for (const name of ['OPENAI_API_KEY', 'GEMINI_API_KEY']) {
+  if (/[^\x21-\x7e]/.test(CONFIG[name])) throw new Error(`Invalid credential format: ${name}.`);
+}
+
+export function getConfiguredProvider() {
+  const provider = String(CONFIG.LLM_PROVIDER || 'none').toLowerCase();
+  if (provider === 'openai' && CONFIG.OPENAI_API_KEY) return 'openai';
+  if (provider === 'gemini' && CONFIG.GEMINI_API_KEY) return 'gemini';
+  return 'none';
+}
+
+export function getConfiguredEngineName() {
+  const provider = getConfiguredProvider();
+  return provider === 'none' ? 'deterministic-fallback' : `llm-${provider}`;
 }

@@ -1,19 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { initDatabase, verifyAuditChain, verifyAuditHistory } from '../db/database.js';
-import { seedDatabase } from '../db/seed.js';
+import { seedDatabase, generationBase, retainedGenerationCount, GENERATION_PREFIX, GENERATION_LIMIT } from '../db/seed.js';
 import { perimeterError } from './perimeter.js';
-
-const GENERATION_PREFIX = 'stationpulse-generation-';
-const MAX_GENERATIONS = 16;
 
 function ownedFile(db, dbPath) {
   if (!dbPath || dbPath === ':memory:' || typeof db.location !== 'function') return null;
   try {
     const location = db.location();
     if (!location) return null;
+    const stat = fs.lstatSync(dbPath);
+    if (!stat.isFile() || stat.nlink !== 1) return null;
     const canonical = fs.realpathSync(dbPath);
-    if (fs.realpathSync(location) !== canonical || !fs.statSync(canonical).isFile()) return null;
+    if (fs.realpathSync(location) !== canonical) return null;
     return canonical;
   } catch { return null; }
 }
@@ -21,7 +20,7 @@ function ownedFile(db, dbPath) {
 export function createGenerationManager({ db, dbPath, onGenerationChange }) {
   let current = db;
   const originalFile = ownedFile(db, dbPath);
-  const base = originalFile ? path.dirname(originalFile) : null;
+  const base = originalFile ? generationBase(originalFile) : null;
   let retired = null;
   let count = 0;
   let closed = false;
@@ -37,9 +36,8 @@ export function createGenerationManager({ db, dbPath, onGenerationChange }) {
     }
     let next;
     try {
-      const existing = fs.readdirSync(base, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && entry.name.startsWith(GENERATION_PREFIX)).length;
-      if (count >= MAX_GENERATIONS || existing >= MAX_GENERATIONS) {
+      const existing = retainedGenerationCount(base);
+      if (count >= GENERATION_LIMIT || existing >= GENERATION_LIMIT) {
         throw perimeterError(409, 'RESET_GENERATION_LIMIT', 'Generation retention limit reached; preserve existing history before starting another database.');
       }
       const directory = fs.mkdtempSync(path.join(base, GENERATION_PREFIX));

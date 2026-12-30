@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { initDatabase, verifyAuditChain, verifyAuditHistory } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
@@ -15,7 +17,7 @@ const folder=fs.mkdtempSync(path.join(os.tmpdir(),'stationpulse-role-visual-'));
 const chrome=spawn(binary,['--headless','--disable-gpu','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${folder}/profile`,'--no-first-run','--no-default-browser-check','about:blank'],{stdio:['ignore','ignore','pipe']});
 let port; let err='';
 chrome.stderr.on('data',chunk=>{err+=chunk; const m=err.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/);if(m)port=Number(m[1]);});
-let ws, id=0; const pending=new Map(), events=[], allNetwork=[];const results=[];const servers=[];const origins=new Set();
+let ws, id=0; const pending=new Map(), events=[], allNetwork=[];const results=[];const servers=[];const guidedServers=[];const guidedResults=[];const origins=new Set();
 function cdp(method,params={}) { return new Promise((resolve,reject)=>{const key=++id;const timer=setTimeout(()=>{pending.delete(key);reject(Error(`CDP timeout ${method}`));},10000);pending.set(key,{resolve,reject,timer});ws.send(JSON.stringify({id:key,method,params}));}); }
 async function evaluate(expression){const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error('Browser evaluation failed');return result.result.value;}
 async function waitFor(predicate,timeout=10000){const end=Date.now()+timeout;for(;Date.now()<end;){if(await predicate())return;await sleep(80);}throw Error('Render wait timed out');}
@@ -76,9 +78,68 @@ try{
       console.log('BROWSER_LOCKED_ROLE PASS: safety locked partner has no check form.');
     }
   }
+  for (const width of [320,1440]) {
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'stationpulse-guide-db-'));
+    const dbPath=path.join(directory,'stationpulse.db');
+    const original=initDatabase(dbPath);seedDatabase(original);
+    original.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    const originalHead=verifyAuditChain(original).head_hash;
+    const originalChecksum=createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
+    let active=original;
+    const app=createApp({db:original,dbPath,onGenerationChange:next=>{active=next;},logger:()=>{}});
+    const server=createLocalHttpServer(app);
+    guidedServers.push({server,app,directory});
+    await new Promise(r=>server.listen(0,'127.0.0.1',r));
+    const origin=`http://127.0.0.1:${server.address().port}`;origins.add(origin);
+    await cdp('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    events.length=0;
+    await cdp('Page.navigate',{url:origin+'/#ops'});
+    await waitFor(async()=>await evaluate(`document.querySelector('#app-view')?.getAttribute('aria-busy')==='false'`));
+    const click=selector=>waitFor(async()=>await evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el||el.disabled||el.hidden)return false;el.focus();el.click();return true;})()`));
+    const guideReady=()=>evaluate(`Boolean(document.querySelector('#guided-demo-guide')&&!document.querySelector('#start-guided-demo-btn').disabled)`);
+    await click('#guided-demo-btn');await waitFor(guideReady);
+    if(active!==original)throw Error('Opening the guide changed the generation without approval');
+    const before=await evaluate(`(()=>{const d=document.querySelector('.modal-dialog'),guide=document.querySelector('#guided-demo-guide');return {documentOverflow:document.documentElement.scrollWidth>innerWidth,dialogOverflow:d.scrollWidth>d.clientWidth,steps:guide.querySelectorAll('[data-demo-destination]:not(:disabled)').length,startVisible:document.querySelector('#start-guided-demo-btn').getBoundingClientRect().bottom<=d.getBoundingClientRect().bottom,focused:document.activeElement===d};})()`);
+    if(before.documentOverflow||before.dialogOverflow||before.steps!==14||!before.startVisible||!before.focused)throw Error('Guide responsive/accessibility constraint failed');
+    const opened=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
+    fs.writeFileSync(path.join(folder,`guided-demo-${width}.png`),Buffer.from(opened.data,'base64'));
+    await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await waitFor(async()=>await evaluate(`!document.querySelector('#guided-demo-guide')&&document.activeElement?.id==='guided-demo-btn'`));
+    if(active!==original)throw Error('Cancelling the guide changed the generation');
+    await click('#guided-demo-btn');await waitFor(guideReady);
+    await waitFor(()=>app.capacitySnapshot().admission.active_total===0);
+    await click('#start-guided-demo-btn');
+    await waitFor(async()=>active!==original&&await evaluate(`document.querySelector('#guided-demo-guide')?.textContent.includes('Fresh demo created')&&document.querySelector('[data-demo-destination="4"]')?.disabled===false`));
+    if(!verifyAuditChain(active).valid||!verifyAuditHistory(active).valid)throw Error('Activated demo audit invalid');
+    const previous=new DatabaseSync(dbPath,{readOnly:true});
+    try{if(verifyAuditChain(previous).head_hash!==originalHead||!verifyAuditHistory(previous).valid||createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex')!==originalChecksum)throw Error('Previous generation history changed');}finally{previous.close();}
+    const created=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
+    fs.writeFileSync(path.join(folder,`guided-demo-activated-${width}.png`),Buffer.from(created.data,'base64'));
+    await click('[data-demo-destination="4"]');
+    await waitFor(async()=>await evaluate(`location.hash==='#partner'&&document.querySelector('#partner-station-select')?.value==='STN-NCR-02'&&document.querySelector('#partner-incident-select')?.value==='inc_seed_1002'`));
+    if(await evaluate(`document.querySelectorAll('[data-check-form]').length!==0`))throw Error('Guided locked incident offered a guided check');
+    await click('#guided-demo-btn');
+    await waitFor(async()=>await evaluate(`document.querySelector('[data-demo-destination="7"]')?.disabled===false`));
+    if(await evaluate(`!document.querySelector('#start-guided-demo-btn').disabled`))throw Error('Partner role offered fresh generation activation');
+    await click('[data-demo-destination="7"]');
+    await waitFor(async()=>await evaluate(`location.hash==='#incident/inc_seed_1003'&&document.querySelector('.role-tab[data-role="ops"]').getAttribute('aria-current')==='page'&&Boolean(document.querySelector('#det-attempt-close-btn')?.disabled)`));
+    if(await evaluate(`document.querySelector('#app-view')?.getAttribute('aria-busy')!=='false'`))await waitFor(async()=>await evaluate(`document.querySelector('#app-view')?.getAttribute('aria-busy')==='false'`));
+    const activeAfterLaunch=active;
+    CONFIG.LLM_PROVIDER='OPENAI';CONFIG.OPENAI_API_KEY='fixture-nonsecret';
+    try {
+      await click('#guided-demo-btn');
+      await waitFor(async()=>await evaluate(`document.querySelector('#guided-demo-status')?.textContent.includes('external provider')`));
+      if(!(await evaluate(`document.querySelector('#start-guided-demo-btn').disabled&&document.querySelectorAll('[data-demo-destination]:not(:disabled)').length===0`))||active!==activeAfterLaunch)throw Error('Configured provider allowed guided demo activation or navigation');
+    } finally { CONFIG.LLM_PROVIDER='none';CONFIG.OPENAI_API_KEY=''; }
+    if(events.some(event=>event.method==='Runtime.exceptionThrown'))throw Error('Guided demo browser exception');
+    guidedResults.push({width,activation:'PASS',explicit_approval:'PASS',prior_history_preserved:'PASS',guide_destinations:14,locked_partner:'PASS',blocked_closure:'PASS',provider_blocked:'PASS',responsive:'PASS',escape_focus:'PASS'});
+    console.log(`BROWSER_GUIDED_DEMO PASS width=${width}: fresh verified generation, retained original checksum, responsive guide, role links, blocked closure and configured provider.`);
+  }
+  fs.writeFileSync(path.join(folder,'guided-demo-result.json'),JSON.stringify(guidedResults,null,2));
   fs.writeFileSync(path.join(folder,'result.json'),JSON.stringify(results,null,2));console.log('BROWSER_EVIDENCE',folder);
   const external=allNetwork.filter(u=>{try{return !u.startsWith('data:')&&u!=='about:blank'&&!origins.has(new URL(u).origin);}catch{return true;}});
   const failures=results.filter(x=>x.scrollWidth>x.width||x.bodyWidth>x.width||x.exceptions||x.external.length||x.error||x.textLength<100||!x.dmSans||x.unnamed||x.italics||!x.contrast.checked||x.contrast.issueCount);
   if(external.length){console.log('UNEXPECTED_EXTERNAL_REQUESTS',external.length);process.exitCode=1;}
   console.log('FAILED_CELLS',failures.length);if(failures.length)process.exitCode=1;
-}finally{if(ws)ws.close();for(const [server,db] of servers){server.closeAllConnections();await new Promise(r=>server.close(r));db.close();}chrome.kill('SIGTERM');}
+}finally{if(ws)ws.close();for(const [server,db] of servers){server.closeAllConnections();await new Promise(r=>server.close(r));db.close();}for(const {server,app,directory} of guidedServers){server.closeAllConnections();await new Promise(r=>server.close(r));app.closeOwnedDatabase();fs.rmSync(directory,{recursive:true,force:true});}chrome.kill('SIGTERM');}

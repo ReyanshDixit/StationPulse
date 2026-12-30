@@ -1673,3 +1673,14 @@ body.modal-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+.demo-walkthrough { display: grid; gap: 18px; }
+.demo-scenario { display: grid; gap: 10px; background: var(--surface-subtle); padding: 16px; border-radius: 16px; min-width: 0; }
+.demo-scenario__heading { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.demo-scenario h3 { font-size: 16px; margin: 0; }
+.demo-scenario p, .demo-walkthrough > p { margin: 0; }
+.demo-steps { display: grid; gap: 12px; margin: 0; padding-inline-start: 22px; }
+.demo-step { padding-inline-start: 2px; font-size: 14px; }
+.demo-step .btn { margin-top: 6px; }
+.demo-expected { color: var(--ink); }
+#guided-demo-guide code { overflow-wrap: anywhere; white-space: normal; }

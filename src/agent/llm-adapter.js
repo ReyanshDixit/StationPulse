@@ -1,4 +1,4 @@
-import { CONFIG } from '../config.js';
+import { CONFIG, getConfiguredProvider } from '../config.js';
 import { FAULT_CATEGORIES, validateSchema } from '../shared/schemas.js';
 import { APPROVED_CHECK_MAP } from '../shared/catalog.js';
 import { validateAgentTextSafety } from '../domain/safety-gate.js';
@@ -44,13 +44,6 @@ function adapterError(code) {
   const err = new Error(code);
   err.code = code;
   return err;
-}
-
-function getConfiguredProvider() {
-  const provider = String(CONFIG.LLM_PROVIDER || 'none').toLowerCase();
-  if (provider === 'openai' && CONFIG.OPENAI_API_KEY) return 'openai';
-  if (provider === 'gemini' && CONFIG.GEMINI_API_KEY) return 'gemini';
-  return 'none';
 }
 
 export function getActiveEngineInfo() {

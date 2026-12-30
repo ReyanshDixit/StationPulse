@@ -27,6 +27,8 @@ An unavailable swap bay reduces capacity and makes it harder for drivers to find
 | Auditable recovery | Append-only audit events link through SHA-256. Independent semantic replay checks legal transitions and stored state. Corrupt or inconsistent history blocks mutations rather than being silently repaired. |
 | Driver alternatives | Recommends only fresh, eligible simulated stations and available bays, excludes the original station, and labels unavailable or stale evidence. Estimates are not reservations or real-world directions. |
 | Local resilience | Strict JSON validation, request IDs, bounded admission and write replay, explicit overload responses, a separate readiness endpoint, and isolation of new simulation generations. |
+| Guided demo | Explicit Operations confirmation starts a separate retained generation only when the effective engine is offline. An interactive guide links to role-specific actions and expected gate outcomes without automatically approving or closing incidents. |
+| Explicit local configuration | Blank-key configuration template, redacted preflight, supported provider validation and offline demo startup; no credentials are required for the demonstration. |
 | Offline role workspaces | Responsive HTML, CSS, and JavaScript with a packaged DM Sans font. No external browser scripts, API keys, or npm dependencies required. |
 
 <h2 align="center">Role Workspaces</h2>
@@ -124,25 +126,47 @@ All tools use [`invokeTool()`](src/agent/tools.js) to validate request and respo
 ```bash
 git clone https://github.com/ReyanshDixit/StationPulse.git
 cd StationPulse
-npm start
+npm run demo
 ```
 
-Open `http://127.0.0.1:3000`. The server seeds an empty local database. `PORT` and `STATIONPULSE_DB_PATH` are configurable; `HOST` must remain loopback-only (`localhost`, `127.0.0.1`, or `::1`). Never expose it through a public proxy or tunnel.
+Open the printed loopback URL (default `http://127.0.0.1:3000`). The demo command creates a fresh retained simulation generation and starts the offline server; it does not overwrite a configured database. Select **Demo mode** from any workspace. The guided walkthrough links directly to the relevant roles and incidents. Operations can explicitly select **Start fresh demo** to create a new generation, or follow the guide in the existing offline simulation. For explicit seed/start control and recovery scenarios, use the [local simulation runbook](docs/demo-runbook.md). `PORT` and `STATIONPULSE_DB_PATH` are configurable; `HOST` must remain loopback-only (`localhost`, `127.0.0.1`, or `::1`). Never expose it through a public proxy or tunnel.
 
 | Command | Action |
 |---|---|
-| `npm start` | Start the local server. |
+| `npm run demo` | Create a fresh retained synthetic generation and start the offline local server. |
+| `npm run config:check -- --config-file .env.example` | Validate the blank-key example without opening a database or contacting a provider. |
+| `npm run config:check` | Validate a local configuration file and report non-secret effective settings. |
+| `npm run start:configured` | Start from the explicitly loaded local configuration. |
+| `npm run demo:configured` | Use local configuration but force an offline, isolated demonstration. |
+| `npm start` | Start the local server using the configured generation. |
 | `npm run dev` | Start with Node's watch mode. |
-| `npm run seed` | Seed an empty generation; retain existing history. |
+| `npm run seed` | Seed an absent path or empty initialized StationPulse generation; skip a valid populated generation, reject unrelated or invalid files before writing. |
+| `npm run reset` | Create a separately seeded sibling generation, retain prior files and print the new database path. |
 | `npm run simulate` | Run isolated deterministic recovery scenarios. |
+| `node --disable-warning=ExperimentalWarning scripts/simulate.js --json` | Export a machine-readable simulated outcome; no application database touched. |
 | `npm test` | Run offline unit, integration and local API checks. |
 | `CHROMIUM_BIN="/path/to/chromium" node scripts/verify-role-ui.mjs` | Optional real browser verification using an existing Chromium executable. |
 
-**New simulation:** Operations can create an isolated sibling database directory after explicit confirmation. The previous database and its audit history remain intact. Restarting with the original configuration reopens the original database; to resume the generated one, set `STATIONPULSE_DB_PATH` to its `stationpulse.db` file. For manual isolation:
+**Offline guard:** A configured external engine disables the guided demo and server-side activation returns `409 DEMO_REQUIRES_OFFLINE` without rotating. For a separate offline demo, use `PORT=3001 npm run demo` (choose a free local port).
+
+**New simulation:** Operations can create an isolated sibling database directory after explicit confirmation. The previous database and its audit history remain intact. Owned generations share a family retention limit of 16; restarting or switching generations does not reset the count. The limit is not a globally atomic cross-process quota. Restarting with the original configuration reopens the original database; to resume the generated one, set `STATIONPULSE_DB_PATH` to its `stationpulse.db` file. CLI `npm run reset` reports the new absolute `db_path`, keeps prior files untouched, and does not claim the old audit was verified. For manual isolation:
 
 ```bash
 STATIONPULSE_DB_PATH="./data/demo-$(date +%s).db" npm start
 ```
+
+<h2 align="center">Local Configuration</h2>
+
+The shipped [configuration template](.env.example) contains intentionally blank provider keys. To customize settings locally, copy it without overwriting your existing configuration and run preflight:
+
+```bash
+test -e .env || test -L .env || (umask 077; cp -n .env.example .env)
+test -f .env && test ! -L .env && chmod 600 .env
+npm run config:check
+npm run start:configured
+```
+
+These commands use an allowlisted, explicitly loaded local file. Inherited process environment values take precedence. Leave both keys blank for the deterministic demonstration; the ordinary scripts do not load this file automatically. The configuration check does not contact a provider or prove database or production readiness. The [configuration guide](docs/configuration.md) details every setting, credential handling, isolation, and prerequisites for organizational adoption.
 
 <h2 align="center">Demo Scenarios</h2>
 
@@ -152,7 +176,7 @@ STATIONPULSE_DB_PATH="./data/demo-$(date +%s).db" npm start
 | `INC-1002`, station 02, bays B1/B2 | `ESCALATED`, safety-locked | No partner guided checks; a priority draft handoff awaits simulated Ops assignment. |
 | `INC-1003`, station 03, bay B1 | `IN_REPAIR` | A stale pass and a failed current verification do not authorize closure. The UI and API retain the blocked state. |
 
-The [simulation script](scripts/simulate.js) runs these paths and validates the audit chain without modifying an existing database. The [interface verification](docs/INTERFACE-VERIFICATION.md) records the actual role-based browser checks. Use the Driver workspace to inspect eligible backup stations and stale warnings, and the audit view to review the verification trail.
+Follow the [local demo runbook](docs/demo-runbook.md) for the role-by-role walkthrough, duplicate scenario and audit verification. The [simulation script](scripts/simulate.js) runs these paths and validates the audit chain without modifying an existing database. The [interface verification](docs/INTERFACE-VERIFICATION.md) records the actual role-based browser checks. Use the Driver workspace to inspect eligible backup stations and stale warnings, and the audit view to review the verification trail.
 
 <h2 align="center">Capacity &amp; Overload Handling</h2>
 
@@ -182,8 +206,9 @@ The rescan also bounded incident detail history by record count and bytes withou
 | `POST /api/incidents` | Create or deduplicate a synthetic fault report |
 | `GET /api/stations/:id/alternatives` | Eligible simulated driver alternatives |
 | `GET /api/audit/verify` | Hash and semantic history verification |
+| `POST /api/demo/reset` | Explicit retained simulation generation; `offline_demo: true` enforces offline-only guided activation |
 
-See the [REST contract](docs/CONTRACT.md) for other state transitions, payloads, and response envelopes. Safety authorization is evaluated on the server for every mutation. Local tests run with deterministic fallback; hosted CI is defined in [`.github/workflows/ci.yml`](.github/workflows/ci.yml), checking Node 22 and 24, syntax, offline tests, isolated simulation, diff and basic credential patterns. Its badge reflects actual hosted workflow status; a local pass is not a hosted pass.
+See the [REST contract](docs/CONTRACT.md) for other state transitions, payloads, and response envelopes. Safety authorization is evaluated on the server for every mutation. Local tests run with deterministic fallback; hosted CI is defined in [`.github/workflows/ci.yml`](.github/workflows/ci.yml), checking Node 22 and 24, syntax, offline tests, isolated simulation, the bounded local capacity workload, diff and basic credential patterns. Its badge reflects actual hosted workflow status; a local pass is not a hosted pass.
 
 | Evidence | Description |
 |---|---|
@@ -191,6 +216,8 @@ See the [REST contract](docs/CONTRACT.md) for other state transitions, payloads,
 | [Domain verification](docs/DOMAIN-VERIFICATION.md) | State, safety, closure and audit tests |
 | [Orchestration verification](docs/ORCHESTRATION-VERIFICATION.md) | Tool validation, failure logging and bounded provider behavior |
 | [Interface verification](docs/INTERFACE-VERIFICATION.md) | Local REST, UI, role, reset and browser results |
+| [Configuration guide](docs/configuration.md) | Local settings, blank keys, validation, isolation and organizational adoption boundary |
+| [Demo runbook](docs/demo-runbook.md) | Isolated setup, recovery walkthrough, reset, verification and troubleshooting |
 | [Measured viewport results](docs/interface-visual-verification.json) | Synthetic role × viewport browser measurements |
 
 <h2 align="center">Boundaries</h2>

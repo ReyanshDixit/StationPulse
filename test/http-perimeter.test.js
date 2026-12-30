@@ -222,6 +222,30 @@ test('static serving blocks traversal and both direct/intermediate symlink escap
   }, { publicDir });
 });
 
+test('static assets refuse hidden configuration and unsupported private file types', async (t) => {
+  const publicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stationpulse-static-config-'));
+  t.after(() => fs.rmSync(publicDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(publicDir, 'index.html'), '<main>SIM_FIXTURE</main>');
+  fs.mkdirSync(path.join(publicDir, 'nested'));
+  for (const name of ['.env', 'nested/.env.local', 'config.env', 'stationpulse.db', 'fixture.pem', 'fixture.key', 'private.conf']) {
+    fs.writeFileSync(path.join(publicDir, name), 'FIXTURE_PRIVATE_FILE');
+  }
+  await withServer(async ({ port }) => {
+    for (const target of ['/.env', '/%2eenv', '/nested/.env.local']) {
+      const response = await request(port, target);
+      assert.equal(response.status, 403, target);
+      assert.doesNotMatch(response.raw, /FIXTURE_PRIVATE_FILE/);
+    }
+    for (const target of ['/config.env', '/stationpulse.db', '/fixture.pem', '/fixture.key', '/private.conf']) {
+      const response = await request(port, target);
+      assert.equal(response.status, 404, target);
+      assert.doesNotMatch(response.raw, /FIXTURE_PRIVATE_FILE/);
+    }
+    assert.equal((await request(port, '/')).status, 200);
+    assert.equal((await request(port, '/api/health')).status, 200);
+  }, { publicDir });
+});
+
 test('explicit reset rotates owned disk DB without erasing old audit; replay uses same generation', async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'stationpulse-generations-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));

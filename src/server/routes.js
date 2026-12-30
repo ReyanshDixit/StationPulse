@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 import { performance } from 'node:perf_hooks';
-import { CONFIG } from '../config.js';
+import { CONFIG, getConfiguredEngineName } from '../config.js';
 import { verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
 import { containsCredentialText } from '../agent/tools.js';
 import { APPROVED_CHECKS, CATEGORY_LABELS } from '../shared/catalog.js';
@@ -91,6 +91,7 @@ const staticErrors = Object.freeze({
   RESET_AUDIT_INVALID: 'Existing audit history cannot be verified. Preserve it and start a separate simulation database.',
   RESET_GENERATION_LIMIT: 'Simulation generation retention limit reached; preserve existing history.',
   RESET_UNAVAILABLE: 'A new isolated simulation generation cannot be created.',
+  DEMO_REQUIRES_OFFLINE: 'Guided demo requires deterministic offline mode. Start a separate local offline demo process.',
   IDEMPOTENCY_KEY_INVALID: 'Idempotency-Key must contain 1 to 128 permitted ASCII characters.',
   IDEMPOTENCY_CONFLICT: 'This Idempotency-Key was already used for a different request.',
   IDEMPOTENCY_CAPACITY: 'Idempotency capacity is temporarily exhausted; retry after the indicated interval.',
@@ -469,7 +470,13 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
   const fingerprint=key===null?null:createHash('sha256').update(canonicalJson({method:'POST',pathname,query:[...url.searchParams.entries()].sort(),body,generation:reset?null:generationFor(db)})).digest('hex');
   const operation=async()=>{
     if (reset) {
-      if (Object.keys(body).length!==2 || body.actor_role!=='ops' || body.confirmation!=='CREATE_NEW_SIMULATION' || typeof rotateGeneration!=='function') throw createHttpError(409,'RESET_REQUIRES_NEW_GENERATION');
+      const offlineDemo = Object.hasOwn(body, 'offline_demo');
+      if (Object.keys(body).length !== (offlineDemo ? 3 : 2) || body.actor_role !== 'ops' ||
+          body.confirmation !== 'CREATE_NEW_SIMULATION' || (offlineDemo && body.offline_demo !== true) ||
+          typeof rotateGeneration !== 'function') {
+        throw createHttpError(409, 'RESET_REQUIRES_NEW_GENERATION');
+      }
+      if (offlineDemo && getConfiguredEngineName() !== 'deterministic-fallback') throw createHttpError(409, 'DEMO_REQUIRES_OFFLINE');
       return ok(await rotateGeneration());
     }
     if (!readiness(db).ready) throw createHttpError(409,'AUDIT_CHAIN_INVALID');
@@ -507,12 +514,6 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
   }
 }
 
-function activeEngineName() {
-  if (CONFIG.LLM_PROVIDER === 'openai' && CONFIG.OPENAI_API_KEY) return 'llm-openai';
-  if (CONFIG.LLM_PROVIDER === 'gemini' && CONFIG.GEMINI_API_KEY) return 'llm-gemini';
-  return 'deterministic-fallback';
-}
-
 export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore } = {}) {
   const method = (req.method || 'GET').toUpperCase();
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
@@ -531,7 +532,7 @@ export async function handleApiRequest(req, res, { db, url, rotateGeneration, id
       return sendOk(res, {
         status: 'ok',
         mode: 'simulation',
-        engine: activeEngineName(),
+        engine: getConfiguredEngineName(),
         audit_chain: readiness(db).audit_chain,
       });
     }

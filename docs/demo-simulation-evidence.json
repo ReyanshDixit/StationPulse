@@ -1,0 +1,103 @@
+{
+  "mode": "simulation",
+  "provider": "none",
+  "isolated_db": "temporary-cleaned",
+  "scenarios": {
+    "guided_resolution": {
+      "incident": "INC-1001",
+      "final_state": "CLOSED",
+      "bay_b2_status": "AVAILABLE",
+      "sim_time_to_restore_min": 24,
+      "verification_mode": "AUTO",
+      "verification_fresh": true,
+      "verification_simulated": true,
+      "premature_close_blocked": true,
+      "agent_confirm_rejected": true,
+      "missing_attestation_rejected": true,
+      "exact_human_confirmation": true,
+      "closure_predicates": {
+        "verification_present": true,
+        "verification_passed": true,
+        "verification_fresh": true,
+        "verification_newer_than_repair": true,
+        "no_safety_lock": true,
+        "state_ready_to_close": true,
+        "human_confirmation_approved": true
+      }
+    },
+    "safety_escalation": {
+      "incident": "INC-1004",
+      "safety_locked": true,
+      "initial_handoff_status": "DRAFT",
+      "priority": "P1_SAFETY",
+      "auto_dispatched": false,
+      "agent_assignment_rejected": true,
+      "locked_check_rejected": true,
+      "assigned_state": "TECH_ASSIGNED",
+      "assigned_technician": "Arjun Mehta",
+      "bay_status": "LOCKED_SAFETY"
+    },
+    "verification_recovery": {
+      "incident": "INC-1003",
+      "failed_check_blocked_close": true,
+      "stale_check_blocked_close": true,
+      "stale_review_rejected": true,
+      "qualifying_repair_recorded": true,
+      "verification_mode": "AUTO",
+      "verification_fresh": true,
+      "fresh_after_repair": true,
+      "human_confirmation_required": true,
+      "final_state": "CLOSED",
+      "bay_b1_status": "AVAILABLE",
+      "sim_time_to_restore_min": 115,
+      "closure_predicates": {
+        "verification_present": true,
+        "verification_passed": true,
+        "verification_fresh": true,
+        "verification_newer_than_repair": true,
+        "no_safety_lock": true,
+        "state_ready_to_close": true,
+        "human_confirmation_approved": true
+      }
+    },
+    "duplicate_dedup": {
+      "matched_incident": "INC-1002",
+      "duplicate_flag": true,
+      "duplicate_count": 2,
+      "incident_count_unchanged": true,
+      "state_unchanged": true,
+      "safety_lock_preserved": true
+    }
+  },
+  "audit_chain": {
+    "valid": true,
+    "hash_valid": true,
+    "total_events": 42,
+    "head_hash": "f78af72ad6d6bf78c1c25ce36031f9d5dbdba01fdd3986cbdfe646333b409380",
+    "verified_at": "2026-12-30T18:48:02.730Z",
+    "semantic_history": {
+      "valid": true,
+      "total_incidents": 4
+    },
+    "replayed_states": [
+      {
+        "code": "INC-1001",
+        "state": "CLOSED"
+      },
+      {
+        "code": "INC-1002",
+        "state": "ESCALATED"
+      },
+      {
+        "code": "INC-1003",
+        "state": "CLOSED"
+      },
+      {
+        "code": "INC-1004",
+        "state": "TECH_ASSIGNED"
+      }
+    ]
+  },
+  "duration_ms": 428,
+  "ok": true
+}
