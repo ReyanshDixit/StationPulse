@@ -407,7 +407,8 @@
             "const": false
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 1024
           }
         }
       }
@@ -548,7 +549,8 @@
             "const": false
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 1024
           }
         }
       }
@@ -713,7 +715,8 @@
             "const": false
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 1024
           }
         }
       }
@@ -890,7 +893,8 @@
             "const": false
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 1024
           }
         }
       }
@@ -1142,7 +1146,8 @@
             "const": false
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 1024
           }
         }
       }
@@ -1508,7 +1513,8 @@
             "const": false
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 1024
           }
         }
       }
@@ -1721,7 +1727,8 @@
             "const": false
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 1024
           }
         }
       }
@@ -1748,5 +1755,70 @@
     "A18",
     "A19",
     "A20"
-  ]
+  ],
+  "audit_hash_v1": {
+    "fields": [
+      "prev_hash",
+      "event_id",
+      "incident_id",
+      "event_type",
+      "from_state",
+      "to_state",
+      "actor_role",
+      "actor_name",
+      "payload_json",
+      "created_at"
+    ],
+    "delimiter": "|",
+    "encoding": "UTF-8",
+    "digest": "SHA-256 lowercase hex",
+    "null_fields_to_empty": [
+      "incident_id",
+      "from_state",
+      "to_state"
+    ],
+    "genesis": "GENESIS",
+    "excluded": [
+      "seq",
+      "event_hash"
+    ],
+    "v2": "deferred_owner_approval",
+    "semantic_validation": "sequence replay separate from hash: incident creation, legal edges, continuity, no-op event, final state equality; non-incident events null states"
+  },
+  "confirmation_request_precondition": {
+    "required_field": "verification_check_id",
+    "schema": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 60
+    },
+    "meaning": "exact latest passing check reviewed by human; stale -> 409",
+    "target_not_baseline": true
+  },
+  "repair_evidence_predicate": {
+    "completed": true,
+    "ready_for_verification": true,
+    "role": "technician",
+    "assigned_actor_match": true,
+    "same_scope": true,
+    "requires_latest_lock_record_if_locked": true,
+    "after_latest_lock": true,
+    "not_started_only": true
+  },
+  "duplicate_hazard_policy": "Before dedup return: evaluate hazard, expand union, invalidate prior scope verification; verified hazard uses VERIFIED -> IN_REPAIR -> ESCALATED; terminal linked new incident",
+  "bounds": {
+    "tool_error_max_chars": 1024,
+    "invocation_input_output_max_utf8_bytes_each": 16384
+  },
+  "threshold_semantics": {
+    "mains_zero": "HIGH outage (escalate >10min)",
+    "mains_negative_or_invalid": "unknown unsafe",
+    "mains_safe_inclusive": [
+      195,
+      255
+    ],
+    "pack_max_inclusive": 45,
+    "later_api_rate_quotas": "proposed, not domain gates"
+  },
+  "denial_audit": "On valid chain one informational same-state denial allowed; no business mutation. On corrupted chain no append; bounded external diagnostic."
 }
