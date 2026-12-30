@@ -11,7 +11,7 @@
   <a class="skip-link" href="#app-view" id="skip-to-main">Skip to content</a>
   <header class="topbar" role="banner">
     <div class="topbar-inner">
-      <a href="#ops" class="brand" id="brand-home" aria-label="StationPulse Operations Home">
+      <a href="#ops" class="brand" id="brand-home" aria-label="StationPulse home">
         <span class="brand-mark" aria-hidden="true">
           <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
             <rect width="28" height="28" rx="6" fill="#0A7B5C" />
@@ -25,14 +25,14 @@
         </span>
       </a>
 
-      <nav class="role-tabs" aria-label="Workspace roles">
+      <nav class="role-tabs" aria-label="Workspace roles" hidden>
         <button type="button" class="role-tab is-active" data-role="ops" aria-current="page">Operations</button>
         <button type="button" class="role-tab" data-role="partner">Partner</button>
         <button type="button" class="role-tab" data-role="tech">Technician</button>
         <button type="button" class="role-tab" data-role="driver">Driver</button>
       </nav>
 
-      <div class="topbar-actions">
+      <div class="topbar-actions" id="workspace-actions" hidden>
         <span class="status-chip status-chip--neutral" id="readiness-status" role="status" title="Synthetic station data; no equipment or real dispatch">
           <span class="dot dot--muted" id="readiness-dot" aria-hidden="true"></span>
           <span id="readiness-text">Simulation · Checking</span>
@@ -44,6 +44,8 @@
         <button type="button" class="btn btn--primary btn--sm" id="guided-demo-btn" aria-haspopup="dialog">
           Demo mode
         </button>
+        <span id="session-identity" class="status-chip" hidden></span>
+        <button type="button" class="btn btn--ghost btn--sm" id="sign-out-btn" hidden>Sign out</button>
         <button type="button" class="btn btn--ghost btn--sm" id="reset-demo-btn" title="Create a fresh isolated simulation while retaining previous audit history">
           New simulation
         </button>

@@ -120,19 +120,21 @@ function handleOptions(req, res, origin) {
   const method = req.headers['access-control-request-method'];
   const names = (req.headers['access-control-request-headers'] || '').toLowerCase().split(',').map((v) => v.trim()).filter(Boolean);
   if ((method && !['GET', 'HEAD', 'POST'].includes(method)) ||
-    names.some((name) => !['content-type', 'idempotency-key', 'x-request-id', 'x-correlation-id'].includes(name))) {
+    names.some((name) => !['content-type', 'idempotency-key', 'x-request-id', 'x-correlation-id', 'x-stationpulse-actor'].includes(name))) {
     throw perimeterError(403, 'PREFLIGHT_DENIED', 'Unsupported preflight.');
   }
   if (req.headers.origin === origin) {
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-Request-ID, X-Correlation-ID');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-Request-ID, X-Correlation-ID, X-StationPulse-Actor');
   }
   res.writeHead(204);
   res.end();
 }
 
-export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerationChange, logger = (line) => console.log(line) } = {}) {
+export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerationChange, auth = null, logger = (line) => console.log(line) } = {}) {
   if (!db) throw new Error('createApp requires a valid SQLite database instance ({ db }).');
+  if ((CONFIG.MODE === 'organization' || process.env.STATIONPULSE_MODE === 'organization') && !auth) throw new Error('Organization mode requires organization authentication.');
+  if(auth)auth.verifyPublicRoot(publicDir);
   const generation = createGenerationManager({ db, dbPath, onGenerationChange });
   const limit = createRateLimiter();
   const idempotencyStore = createApiMutationStore();
@@ -200,7 +202,7 @@ export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerat
         }
         const captured = generation.current();
         Promise.resolve().then(() => handleApiRequest(req, res, {
-          db: captured, url, requestId, idempotencyStore,
+          db: captured, url, requestId, idempotencyStore, auth, origin,
           rotateGeneration: () => generation.rotate(captured, admission.snapshot().active_total),
         })).catch((err) => responseError(res, err)).finally(() => {
           release();

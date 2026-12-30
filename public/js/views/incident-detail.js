@@ -37,7 +37,7 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
 
   function draw(bundle,ticket) {
     const inc=bundle.incident;
-    const policy=deriveViewPolicy(bundle,role);
+    const policy=deriveViewPolicy(bundle,role,Date.now(),ctx.authenticatedUser);
     const closure=bundle.closure_gate||{};
     const verification=bundle.verification_gate||{};
     const latest=bundle.verification_checks?.[0]||null;
@@ -69,13 +69,13 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
 
     const humanReview=policy.canReview?`<section class="panel"><div class="panel-header"><h2 class="panel-title">Human review</h2></div><div class="panel-body stack-sm"><p class="text-sm secondary">Review this exact recorded check: <strong class="mono">${escapeHtml(policy.exactId)}</strong>.</p>
       ${confirmation?`<p class="text-xs muted">Latest sign-off: ${escapeHtml(confirmation.decision)} · ${escapeHtml(confirmation.role)} · Check ${escapeHtml(confirmation.verification_check_id)}</p>`:''}
-      <form id="det-confirm-form" class="stack-sm"><label class="form-label">Simulated reviewer name<input class="input" name="confirmed_by" required minlength="2" maxlength="80" value="${escapeHtml(role==='tech'?handoff.assigned_tech_name:role==='ops'?'Simulated Ops':'Simulated partner')}"${role==='tech'?' readonly':''} /></label><label class="form-label">Review note (optional)<input class="input" name="note" maxlength="800" /></label>
+      <form id="det-confirm-form" class="stack-sm"><label class="form-label">Reviewer name<input class="input" name="confirmed_by" required minlength="2" maxlength="80" value="${escapeHtml(ctx.authenticatedUser?.username||(role==='tech'?handoff.assigned_tech_name:role==='ops'?'Simulated Ops':'Simulated partner'))}"${role==='tech'||ctx.authenticatedUser?' readonly':''} /></label><label class="form-label">Review note (optional)<input class="input" name="note" maxlength="800" /></label>
       <label class="checkbox-row"><input type="checkbox" name="attestation" /> <span>I reviewed the displayed simulated verification and agree to the restoration evidence.</span></label>
       <div class="btn-group"><button type="submit" name="decision" value="APPROVE" class="btn btn--primary btn--sm" disabled>Approve</button><button type="button" name="decision" value="REJECT" class="btn btn--danger-outline btn--sm">Reject and return to repair</button></div>
       ${!policy.canApprove?'<p class="text-xs muted">Approval blocked: the current verification is invalid, stale or not gate-authorized.</p>':''}
       </form></div></section>`:'';
 
-    const actions=`${policy.canAssign?`<form id="det-assign-form" class="stack-sm"><h3 class="subhead">Assign simulated technician</h3><label class="form-label">Technician name<input class="input" name="technician_name" required minlength="2" maxlength="80" placeholder="Simulated technician" /></label><label class="form-label">Simulated ETA (minutes)<input class="input" name="eta_minutes" type="number" min="5" max="240" value="20" required /></label><button type="submit" class="btn btn--primary btn--sm">Approve draft and assign</button></form>`:''}
+    const actions=`${policy.canAssign?`<form id="det-assign-form" class="stack-sm"><h3 class="subhead">Assign simulated technician</h3><label class="form-label">${ctx.authenticatedUser?'Technician account username':'Technician name'}<input class="input" name="technician_name" required minlength="2" maxlength="80" placeholder="${ctx.authenticatedUser?'Assigned username':'Simulated technician'}" /></label><label class="form-label">Simulated ETA (minutes)<input class="input" name="eta_minutes" type="number" min="5" max="240" value="20" required /></label><button type="submit" class="btn btn--primary btn--sm">Approve draft and assign</button></form>`:''}
       ${policy.canStartRepair?'<button type="button" class="btn btn--primary" id="det-start-repair-btn">Record simulated repair start</button>':''}
       ${policy.canRepair?`<form id="det-repair-form" class="stack-sm"><h3 class="subhead">Simulated repair evidence</h3><label class="form-label">Evidence summary<textarea class="textarea" name="summary" required minlength="5" maxlength="1500"></textarea></label><label class="checkbox-row"><input type="checkbox" name="ready_for_verification" /> <span>Record completion for all affected bays</span></label><button type="submit" class="btn btn--sm">Save evidence</button></form>`:''}
       ${policy.canVerify?`<form id="det-verify-form" class="stack-sm"><h3 class="subhead">Simulated verification</h3><label class="form-label">Mode<select class="select" name="mode"><option value="AUTO">AUTO · simulated telemetry</option><option value="FORCE_PASS">Fixture · fresh pass</option><option value="FORCE_FAIL">Fixture · failure</option><option value="FORCE_STALE">Fixture · stale result</option></select></label><label class="form-label">Request note<input class="input" name="note" maxlength="600" /></label><button type="submit" class="btn btn--primary btn--sm">Run simulated verification</button></form>`:''}
@@ -105,8 +105,8 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
       </div></div>
     </div>`;
 
-    const currentPolicy=()=>deriveViewPolicy(bundle,role);
-    const actorName=role==='tech'?handoff?.assigned_tech_name:role==='partner'?'Simulated partner':'Simulated Ops';
+    const currentPolicy=()=>deriveViewPolicy(bundle,role,Date.now(),ctx.authenticatedUser);
+    const actorName=ctx.authenticatedUser?.username||(role==='tech'?handoff?.assigned_tech_name:role==='partner'?'Simulated partner':'Simulated Ops');
     const actor={actor_role:policy.role,actor_name:actorName};
     const act=async(form,fn,message)=>{
       if(busy||!guard.current(ticket))return;busy=true;error=null;setFormBusy(form,true);
@@ -123,7 +123,7 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
     const submitReview=decision=>{
       const fd=new FormData(confirmationForm),p=currentPolicy();
       if(!confirmationForm.reportValidity()||!['APPROVE','REJECT'].includes(decision)||!p.canReview||!p.exactId||decision==='APPROVE'&&(!p.canApprove||fd.get('attestation')!=='on'))return;
-      act(confirmationForm,()=>api.confirmClosure(incidentId,{verification_check_id:p.exactId,confirmed_by:String(fd.get('confirmed_by')).trim(),role:p.role,decision,attestation:fd.get('attestation')==='on',note:String(fd.get('note')||'').trim()}),'Human simulated review recorded.');
+      act(confirmationForm,()=>api.confirmClosure(incidentId,{verification_check_id:p.exactId,confirmed_by:ctx.authenticatedUser?.username||String(fd.get('confirmed_by')).trim(),role:p.role,decision,attestation:fd.get('attestation')==='on',note:String(fd.get('note')||'').trim()}),'Human simulated review recorded.');
     };
     confirmationForm?.addEventListener('submit',e=>{e.preventDefault();if(e.submitter?.value==='APPROVE')submitReview('APPROVE');});
     confirmationForm?.querySelector('[value="REJECT"]')?.addEventListener('click',()=>submitReview('REJECT'));
@@ -134,7 +134,7 @@ export async function renderIncidentDetailView(container,incidentId,ctx) {
         act(e.target,()=>handler(new FormData(e.target)),message);
       });
     }
-    wire('det-assign-form','canAssign',fd=>api.assignTech(incidentId,{assigned_by:'Simulated Ops',assigned_by_role:'ops',technician_name:String(fd.get('technician_name')).trim(),eta_minutes:Number(fd.get('eta_minutes'))}),'Simulated handoff assigned.');
+    wire('det-assign-form','canAssign',fd=>api.assignTech(incidentId,{assigned_by:ctx.authenticatedUser?.username||'Simulated Ops',assigned_by_role:'ops',technician_name:String(fd.get('technician_name')).trim(),eta_minutes:Number(fd.get('eta_minutes'))}),'Simulated handoff assigned.');
     container.querySelector('#det-start-repair-btn')?.addEventListener('click',()=>{if(currentPolicy().canStartRepair)act(null,()=>api.startRepair(incidentId,actor),'Simulated repair started.');});
     wire('det-repair-form','canRepair',fd=>api.recordRepairEvidence(incidentId,{...actor,summary:String(fd.get('summary')).trim(),ready_for_verification:fd.get('ready_for_verification')==='on'}),'Simulated evidence recorded.');
     wire('det-verify-form','canVerify',fd=>api.runVerification(incidentId,{...actor,mode:fd.get('mode'),note:String(fd.get('note')||'').trim()}),r=>r.gate?.allowed?'Verification accepted; human review required.':'Verification recorded; gate remains blocked.');

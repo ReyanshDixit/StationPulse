@@ -2,8 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { CONFIG, getConfiguredEngineName } from '../config.js';
-import { verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
+import { appendAuditEvent, verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
 import { containsCredentialText } from '../agent/tools.js';
+import { authorizeRead, authorizeMutation, driverStations, driverAlternatives } from './authorization.js';
 import { APPROVED_CHECKS, CATEGORY_LABELS } from '../shared/catalog.js';
 import { ALLOWED_TRANSITIONS, INCIDENT_STATES, STATE_LABELS } from '../shared/state-machine.js';
 import {
@@ -42,6 +43,12 @@ const KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const PATH_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const staticErrors = Object.freeze({
   INTERNAL_ERROR: 'An unexpected error occurred.',
+  AUTH_REQUIRED: 'Sign in to access organization data.',
+  AUTH_INVALID_CREDENTIALS: 'Invalid username or password.',
+  AUTH_FORBIDDEN: 'This account is not authorized for the requested action.',
+  AUTH_ACTOR_CHANGED: 'The signed-in account changed or could not be confirmed. Reload before submitting.',
+  AUTH_RATE_LIMITED: 'Sign-in limit reached; retry later.',
+  AUTH_SESSION_CAPACITY: 'Local session capacity reached; retry later.',
   REQUEST_ERROR: 'The request could not be completed.',
   INVALID_JSON: 'Request body must be a valid UTF-8 JSON object.',
   INVALID_CONTENT_TYPE: 'Content-Type must be application/json with UTF-8 encoding.',
@@ -456,7 +463,7 @@ const INCIDENT_ACTIONS = Object.freeze({
   'start-repair':startRepair,'repair-evidence':recordRepairEvidence,verify:runVerification,confirm:confirmClosure,close:closeIncident
 });
 const ok=(data,statusCode=200)=>({statusCode,payload:{ok:true,data}});
-async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore}) {
+async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore,auth,user}) {
   const incMatch=pathname.match(/^\/api\/incidents\/([^/]+)\/([^/]+)$/);
   const reset=pathname==='/api/demo/reset';
   if (pathname!=='/api/incidents' && pathname!=='/api/simulate/telemetry' && !reset && !(incMatch&&Object.hasOwn(INCIDENT_ACTIONS,incMatch[2]))) {
@@ -465,10 +472,21 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
   if (reset && !req.headers['transfer-encoding'] && (!req.headers['content-length'] || req.headers['content-length']==='0')) {
     drainRejected(req); throw createHttpError(409,'RESET_REQUIRES_NEW_GENERATION');
   }
-  const body=await readJsonBody(req);
-  const key=keyFor(req);
+  let body=await readJsonBody(req);
+  const orgId=auth&&incMatch?safeDecode(incMatch[1]):undefined,action=incMatch?.[2];
+  if(auth){
+    if(auth.identify(req)?.username!==user.username)throw createHttpError(401,'AUTH_REQUIRED');
+    if(containsCredentialText(body))throw createHttpError(400,'SYNTHETIC_DATA_REQUIRED');
+    body=authorizeMutation({db,auth,user,pathname,body,id:orgId,action});
+  }
+  const clientKey=keyFor(req);
+  const key=auth&&clientKey!==null?createHash('sha256').update(canonicalJson([user.username,clientKey])).digest('hex'):clientKey;
   const fingerprint=key===null?null:createHash('sha256').update(canonicalJson({method:'POST',pathname,query:[...url.searchParams.entries()].sort(),body,generation:reset?null:generationFor(db)})).digest('hex');
   const operation=async()=>{
+    if(auth){
+      if(auth.identify(req)?.username!==user.username)throw createHttpError(401,'AUTH_REQUIRED');
+      authorizeMutation({db,auth,user,pathname,body,id:orgId,action});
+    }
     if (reset) {
       const offlineDemo = Object.hasOwn(body, 'offline_demo');
       if (Object.keys(body).length !== (offlineDemo ? 3 : 2) || body.actor_role !== 'ops' ||
@@ -487,7 +505,9 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
           const station=db.prepare('SELECT is_simulated FROM stations WHERE id=?').get(body.station_id);
           if (station && station.is_simulated!==1) throw createHttpError(403,'SIMULATION_SCOPE_DENIED');
         }
-        return simulateTelemetry(db,body);
+        const result=simulateTelemetry(db,body);
+        if(auth)appendAuditEvent(db,{eventType:'AUTHENTICATED_SIMULATION_REQUEST',actorRole:user.role,actorName:user.username,payload:{station_id:result.station_id,telemetry_id:result.telemetry.id}});
+        return result;
       }),201);
     }
     if (pathname==='/api/incidents') {
@@ -498,7 +518,7 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
       const result=await createIncident(db,body);
       return ok(result,result.duplicate?200:201);
     }
-    const id=safeDecode(incMatch[1]);
+    const id=orgId??safeDecode(incMatch[1]);
     const station=db.prepare("SELECT s.is_simulated FROM incidents i JOIN stations s ON s.id=i.station_id WHERE i.id=? OR UPPER(i.code)=UPPER(?) LIMIT 1").get(id,id);
     if (station && station.is_simulated!==1) throw createHttpError(403,'SIMULATION_SCOPE_DENIED');
     return ok(await INCIDENT_ACTIONS[incMatch[2]](db,id,body));
@@ -514,13 +534,25 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
   }
 }
 
-export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore } = {}) {
+export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore, auth, origin } = {}) {
   const method = (req.method || 'GET').toUpperCase();
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
   ensureRequestId(res);
   try {
-    if (method === 'POST') return await handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore});
+    if(pathname==='/api/auth/session'&&method==='GET')return sendOk(res,auth?auth.session(req):{mode:'demo',authenticated:false,user:null});
+    if(auth&&method==='POST'&&(!origin||req.headers.origin!==origin)){drainRejected(req);throw createHttpError(403,'ORIGIN_DENIED');}
+    if(auth&&method==='POST'&&pathname==='/api/auth/login')return sendOk(res,await auth.login(req,res,await readJsonBody(req)));
+    if(auth&&method==='POST'&&pathname==='/api/auth/logout'){
+      const body=await readJsonBody(req);
+      if(Object.keys(body).length!==0)throw createHttpError(400,'VALIDATION_ERROR');
+      return sendOk(res,auth.logout(req,res));
+    }
+    const user=auth?auth.identify(req):null;
+    if(auth&&!user){drainRejected(req);throw createHttpError(401,'AUTH_REQUIRED');}
+    if(auth&&(method==='POST'||(method==='GET'&&req.headers['x-stationpulse-actor']!==undefined))&&(req.headers['x-stationpulse-actor']!==user.username||(req.headersDistinct?.['x-stationpulse-actor']?.length??1)!==1)){drainRejected(req);throw createHttpError(403,'AUTH_ACTOR_CHANGED');}
+    if(auth&&method==='GET')authorizeRead(user,pathname);
+    if (method === 'POST') return await handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore,auth,user});
     if (method !== 'GET') { drainRejected(req); throw createHttpError(405,'METHOD_NOT_ALLOWED'); }
     if (pathname === '/api/ready') {
       const status=readiness(db);
@@ -568,19 +600,16 @@ export async function handleApiRequest(req, res, { db, url, rotateGeneration, id
 
     // Stations
     if (method === 'GET' && pathname === '/api/stations') {
-      return sendOk(res, listStations(db));
+      const stations=listStations(db);
+      return sendOk(res,user?.role==='driver'?driverStations(stations):stations);
     }
 
     const stationAltMatch = pathname.match(/^\/api\/stations\/([^/]+)\/alternatives$/);
     if (method === 'GET' && stationAltMatch) {
       const stationId = safeDecode(stationAltMatch[1]);
       const minCharged = queryInt(url,'min_charged_batteries',1,1,20);
-      return sendOk(
-        res,
-        getDriverAlternatives(db, stationId, {
-          minChargedBatteries: minCharged,
-        }),
-      );
+      const alternatives=getDriverAlternatives(db,stationId,{minChargedBatteries:minCharged});
+      return sendOk(res,user?.role==='driver'?driverAlternatives(alternatives):alternatives);
     }
 
     const stationMatch = pathname.match(/^\/api\/stations\/([^/]+)$/);

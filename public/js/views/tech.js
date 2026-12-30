@@ -39,7 +39,7 @@ export async function renderTechView(container,ctx) {
 
   function draw(bundles,total,pages,ticket) {
     const cards=bundles.map(bundle=>{
-      const inc=bundle.incident,policy=deriveViewPolicy(bundle,'tech'),handoff=policy.handoff;
+      const inc=bundle.incident,policy=deriveViewPolicy(bundle,'tech',Date.now(),ctx.authenticatedUser),handoff=policy.handoff;
       const priority=handoff?.priority||(inc.safety_locked?'P1_SAFETY':'P2_URGENT');
       const assigned=policy.assigned;
       const latest=bundle.verification_checks?.[0];
@@ -47,12 +47,12 @@ export async function renderTechView(container,ctx) {
       const scoped=(bundle.telemetry||[]).filter(row=>row.station_id===inc.station_id&&getAffectedBays(inc).includes(row.bay_code));
       const affected=getAffectedBays(inc);
       const telemetry=affected.map(bay=>scoped.find(row=>row.bay_code===bay)).filter(Boolean);
-      const stateMessage=!assigned?'Draft awaiting human Ops assignment. Technician controls are disabled.':inc.state==='VERIFIED'?'Review the exact latest verification before sign-off; Ops performs final closure.':'Record simulated repair evidence before requesting verification.';
+      const stateMessage=!assigned?(policy.hasAssignment?'Assigned to another account. Technician controls are disabled.':'Draft awaiting human Ops assignment. Technician controls are disabled.'):inc.state==='VERIFIED'?'Review the exact latest verification before sign-off; Ops performs final closure.':'Record simulated repair evidence before requesting verification.';
       return `<article class="handoff-card handoff-card--${priority==='P1_SAFETY'?'p1':priority==='P2_URGENT'?'p2':'p3'}" data-inc-card="${escapeHtml(inc.id)}">
         <div class="handoff-head"><div class="stack-sm"><div class="row-gap"><span class="mono fw-700">${escapeHtml(inc.code)}</span>${priorityBadge(priority)}${stateBadge(inc.state)}${severityBadge(inc.severity)}${inc.safety_locked?'<span class="badge badge--danger">Safety lock</span>':''}</div><strong>${escapeHtml(inc.title)}</strong><div class="text-xs muted">${escapeHtml(bundle.station?.name||inc.station_id)} · Bays ${escapeHtml(affected.join(', '))}</div></div><button type="button" class="btn btn--sm" data-open-detail="${escapeHtml(inc.id)}">Open detail</button></div>
         <div class="handoff-body stack-md">
-          <div class="banner ${assigned?'banner--info':'banner--amber'}" role="status"><div class="banner__content"><strong>${assigned?'Assigned simulated technician: '+escapeHtml(handoff.assigned_tech_name):'Awaiting human Ops'}</strong><div>${escapeHtml(stateMessage)}</div></div></div>
-          ${!assigned?'<div><button type="button" class="btn btn--sm" data-go-ops>Go to Operations</button></div>':''}
+          <div class="banner ${assigned?'banner--info':'banner--amber'}" role="status"><div class="banner__content"><strong>${policy.hasAssignment?'Assigned simulated technician: '+escapeHtml(handoff.assigned_tech_name):'Awaiting human Ops'}</strong><div>${escapeHtml(stateMessage)}</div></div></div>
+          ${!assigned&&!ctx.authenticatedUser?'<div><button type="button" class="btn btn--sm" data-go-ops>Go to Operations</button></div>':''}
           ${inc.safety_locked?'<div class="banner banner--danger"><div class="banner__content">Active simulated safety lock. No equipment action or automatic dispatch is authorized.</div></div>':''}
           <div class="grid-2">
             <div class="stack-sm"><h3 class="subhead">Scoped simulated telemetry</h3>${telemetry.length?telemetry.map(row=>`<div class="metric-box"><div class="row-between"><strong>Bay ${escapeHtml(row.bay_code)}</strong>${freshnessBadge(row.fresh===true,row.age_minutes)}</div><div class="text-sm">Mains ${metric(row.mains_voltage_v)} V · Output ${metric(row.output_voltage_v)} V / ${metric(row.output_current_a)} A · ${metric(row.pack_temp_c)} °C</div><div class="text-xs muted">${escapeHtml(formatRelativeTime(row.observed_at))}</div></div>`).join(''):'<p class="text-sm muted">No exact affected-bay snapshot.</p>'}${!policy.scopedFresh?'<span class="text-xs muted">Fresh scoped telemetry is not established for every affected bay.</span>':''}</div>
@@ -81,9 +81,9 @@ export async function renderTechView(container,ctx) {
     function wire(selector,attribute,permit,handler,message) {
       container.querySelectorAll(selector).forEach(form=>form.addEventListener('submit',event=>{
         event.preventDefault();
-        const id=form.getAttribute(attribute),bundle=byId.get(id),policy=deriveViewPolicy(bundle,'tech');
+        const id=form.getAttribute(attribute),bundle=byId.get(id),policy=deriveViewPolicy(bundle,'tech',Date.now(),ctx.authenticatedUser);
         if(!policy[permit]||!policy.handoff?.assigned_tech_name)return;
-        const actor={actor_role:'technician',actor_name:policy.handoff.assigned_tech_name};
+        const actor={actor_role:'technician',actor_name:ctx.authenticatedUser?.username||policy.handoff.assigned_tech_name};
         action(form,()=>handler(id,actor,new FormData(form)),message);
       }));
     }

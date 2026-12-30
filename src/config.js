@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertOutsidePublicPath } from './shared/local-path-policy.js';
+import { assertSimulationStorage } from './shared/organization-storage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -8,6 +9,8 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 export const CONFIG = {
   ROOT_DIR,
+  MODE: process.env.STATIONPULSE_MODE || 'simulation',
+  AUTH_FILE: process.env.STATIONPULSE_AUTH_FILE || '',
   PUBLIC_DIR: path.join(ROOT_DIR, 'public'),
   DB_PATH: process.env.STATIONPULSE_DB_PATH || path.join(ROOT_DIR, 'data', 'stationpulse.db'),
   SCHEMA_PATH: path.join(ROOT_DIR, 'src', 'db', 'schema.sql'),
@@ -43,6 +46,15 @@ for (const name of ["MAX_TELEMETRY_AGE_MS", "MAX_VERIFICATION_CHECK_AGE_MS", "DU
   if (!Number.isSafeInteger(CONFIG[name]) || CONFIG[name] <= 0) throw new Error(`Invalid positive integer configuration: ${name}`);
 }
 
+if (!['simulation', 'organization'].includes(CONFIG.MODE)) throw new Error('Invalid STATIONPULSE_MODE: use simulation or organization.');
+if (CONFIG.MODE === 'simulation') {
+  if (CONFIG.AUTH_FILE) throw new Error('Organization account file requires explicit organization mode.');
+  assertSimulationStorage(CONFIG.DB_PATH);
+} else {
+  if (!CONFIG.AUTH_FILE || !process.env.STATIONPULSE_DB_PATH || CONFIG.DB_PATH === ':memory:') throw new Error('Organization mode requires an explicit private disk database and account file.');
+  assertOutsidePublicPath(CONFIG.AUTH_FILE, CONFIG.PUBLIC_DIR, 'Organization account file');
+  if (CONFIG.LLM_PROVIDER !== 'none' || CONFIG.OPENAI_API_KEY || CONFIG.GEMINI_API_KEY) throw new Error('Organization rehearsal requires provider none and blank provider keys.');
+}
 if (CONFIG.DB_PATH !== ':memory:') assertOutsidePublicPath(CONFIG.DB_PATH, CONFIG.PUBLIC_DIR, 'Simulation database');
 if (!Number.isInteger(CONFIG.PORT) || CONFIG.PORT < 0 || CONFIG.PORT > 65535) throw new Error('Invalid local server port.');
 if (!['none', 'openai', 'gemini'].includes(CONFIG.LLM_PROVIDER)) throw new Error('Invalid STATIONPULSE_LLM_PROVIDER: use none, openai or gemini.');

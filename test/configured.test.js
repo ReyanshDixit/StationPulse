@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as pause } from 'node:timers/promises';
 
-const configKeys = ['HOST', 'PORT', 'STATIONPULSE_DB_PATH', 'STATIONPULSE_LLM_PROVIDER', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'STATIONPULSE_LLM_TIMEOUT_MS', 'MAX_TELEMETRY_AGE_MS', 'MAX_VERIFICATION_CHECK_AGE_MS', 'DUPLICATE_REPORT_WINDOW_MS'];
+const configKeys = ['STATIONPULSE_MODE', 'STATIONPULSE_AUTH_FILE', 'HOST', 'PORT', 'STATIONPULSE_DB_PATH', 'STATIONPULSE_LLM_PROVIDER', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'STATIONPULSE_LLM_TIMEOUT_MS', 'MAX_TELEMETRY_AGE_MS', 'MAX_VERIFICATION_CHECK_AGE_MS', 'DUPLICATE_REPORT_WINDOW_MS'];
 const repository = path.resolve(import.meta.dirname, '..');
 const template = path.join(repository, '.env.example');
 const secret = ['FIXTURE', 'CONFIGURATION', 'CREDENTIAL'].join('_');

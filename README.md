@@ -12,7 +12,7 @@
   <a href="https://github.com/ReyanshDixit/StationPulse/actions/workflows/ci.yml"><img alt="GitHub Actions CI" src="https://github.com/ReyanshDixit/StationPulse/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
-> **Simulation only.** Stations, batteries, telemetry, inspections, and assigned identities are synthetic. StationPulse never connects to, commands, resets, or energizes real equipment. Technician handoffs are drafts until a simulated human operator assigns them. Local role selection is not real authentication. Do not deploy this prototype to the public internet.
+> **Simulation only.** Stations, batteries, telemetry, inspections, and assigned identities are synthetic. StationPulse never connects to, commands, resets, or energizes real equipment. Technician handoffs are drafts until a simulated human operator assigns them. Role selection in the guided demo is not authentication. A separate authenticated single-organization rehearsal uses local accounts and synthetic records only. Neither mode is equipment-certified or approved for production. Do not deploy this prototype to the public internet.
 
 <h2 align="center">What StationPulse Does</h2>
 
@@ -29,6 +29,8 @@ An unavailable swap bay reduces capacity and makes it harder for drivers to find
 | Local resilience | Strict JSON validation, request IDs, bounded admission and write replay, explicit overload responses, a separate readiness endpoint, and isolation of new simulation generations. |
 | Guided demo | Explicit Operations confirmation starts a separate retained generation only when the effective engine is offline. An interactive guide links to role-specific actions and expected gate outcomes without automatically approving or closing incidents. |
 | Explicit local configuration | Blank-key configuration template, redacted preflight, supported provider validation and offline demo startup; no credentials are required for the demonstration. |
+| Authenticated organization rehearsal | Explicit private configuration, locally provisioned role accounts, server-side session and authorization checks, separate protected simulation storage and no demo reset in the authenticated environment. |
+| Equipment assurance boundary | Blank private evidence index and read-only readiness checker that cannot issue a certificate, authorize equipment, or remove the independent assessor and operational approval requirements. |
 | Offline role workspaces | Responsive HTML, CSS, and JavaScript with a packaged DM Sans font. No external browser scripts, API keys, or npm dependencies required. |
 
 <h2 align="center">Role Workspaces</h2>
@@ -45,7 +47,8 @@ An unavailable swap bay reduces capacity and makes it harder for drivers to find
 ```mermaid
 flowchart TD
     UI["Offline role workspaces"] --> API["Loopback HTTP · validation · admission"]
-    API --> MUT["Bounded mutation replay · request IDs"]
+    API --> ACCESS["Demo role controls or organization authentication · authorization"]
+    ACCESS --> MUT["Bounded mutation replay · request IDs"]
     MUT --> SVC["Incident and station services"]
     SVC --> FSM["Deterministic state machine"]
     SVC --> SAFE["Safety, verification and closure gates"]
@@ -137,6 +140,9 @@ Open the printed loopback URL (default `http://127.0.0.1:3000`). The demo comman
 | `npm run config:check -- --config-file .env.example` | Validate the blank-key example without opening a database or contacting a provider. |
 | `npm run config:check` | Validate a local configuration file and report non-secret effective settings. |
 | `npm run start:configured` | Start from the explicitly loaded local configuration. |
+| `npm run organization:account -- --file <private-file> --username <alias> --role <role>` | Provision a local rehearsal role; password supplied via private stdin. |
+| `npm run organization:start -- --config-file <private-file>` | Start a separate authenticated single-organization rehearsal. |
+| `node scripts/check-equipment-readiness.mjs` | Inspect the blank assurance index; expected exit 1, independent review blocked. |
 | `npm run demo:configured` | Use local configuration but force an offline, isolated demonstration. |
 | `npm start` | Start the local server using the configured generation. |
 | `npm run dev` | Start with Node's watch mode. |
@@ -167,6 +173,23 @@ npm run start:configured
 ```
 
 These commands use an allowlisted, explicitly loaded local file. Inherited process environment values take precedence. Leave both keys blank for the deterministic demonstration; the ordinary scripts do not load this file automatically. The configuration check does not contact a provider or prove database or production readiness. The [configuration guide](docs/configuration.md) details every setting, credential handling, isolation, and prerequisites for organizational adoption.
+
+<h2 align="center">Organizational Staging Rehearsal</h2>
+
+Use the [organizational deployment runbook](docs/organization-deployment.md) to provision a private synthetic database, create fictional role accounts with locally chosen passwords, verify configuration, and start the authenticated rehearsal. The default configuration remains the no-key demo; the rehearsal is explicitly selected and keeps provider keys blank and the provider off. It requires a separate private account file and dedicated database directory. The browser role is determined by server-authenticated identity, not a caller-selected role or actor name. Business writes also bind a nonsecret expected-principal header to the authenticated session and require the same loopback origin. Staff read shared synthetic records within this single organization; technicians may mutate only assigned incidents, and Driver sees a limited station and alternative view.
+
+This is not a multi-tenant service or a network deployment. Organizational acceptance still requires actual SSO/MFA, resource and tenant isolation, network/TLS, privacy and security review, representative workload testing, verified backups/rollback and operational ownership. Do not expose the local loopback service directly, through a public proxy or tunnel.
+
+<h2 align="center">Equipment Safety &amp; Approval</h2>
+
+The [independent assurance workflow](docs/equipment-readiness.md) defines the evidence and competent human review needed for a future equipment integration. It includes a blank [equipment readiness index](docs/equipment-readiness.example.json). The read-only [checker](scripts/check-equipment-readiness.mjs) intentionally returns nonzero, including for a fully populated index: reference metadata cannot prove authenticity of a safety certificate, assessor independence, coverage, validity or operational approval. No hardware or runtime gate depends on this index.
+
+```bash
+node scripts/check-equipment-readiness.mjs
+# Expected: BLOCKED_INDEPENDENT_REVIEW_REQUIRED (exit 1)
+```
+
+Actual safety certification and separate operational authorization remain blocked. No equipment integration, approval or public deployment has been performed.
 
 <h2 align="center">Demo Scenarios</h2>
 
@@ -199,7 +222,9 @@ The rescan also bounded incident detail history by record count and bytes withou
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | Local liveness |
+| `GET /api/auth/session` | Local rehearsal authentication session status or demo mode status |
+| `POST /api/auth/login` and `POST /api/auth/logout` | Organization-only session start/end; same-origin writes |
+| `GET /api/health` | Local liveness (authenticated in organization mode) |
 | `GET /api/ready` | Usable simulation and valid audit readiness |
 | `GET /api/incidents` | Incident list, with supported filters |
 | `GET /api/incidents/:id` | Scoped incident and evidence bundle |
@@ -216,6 +241,9 @@ See the [REST contract](docs/CONTRACT.md) for other state transitions, payloads,
 | [Domain verification](docs/DOMAIN-VERIFICATION.md) | State, safety, closure and audit tests |
 | [Orchestration verification](docs/ORCHESTRATION-VERIFICATION.md) | Tool validation, failure logging and bounded provider behavior |
 | [Interface verification](docs/INTERFACE-VERIFICATION.md) | Local REST, UI, role, reset and browser results |
+| [Organization deployment](docs/organization-deployment.md) | Private accounts, isolated local staging, role acceptance, backup/rollback and release prerequisites |
+| [Organization verification](docs/ORGANIZATION-VERIFICATION.md) | Measured authentication, storage provenance, browser and equipment-readiness results |
+| [Equipment assurance](docs/equipment-readiness.md) | Independent evidence and operational approval workflow, explicit readiness blockers |
 | [Configuration guide](docs/configuration.md) | Local settings, blank keys, validation, isolation and organizational adoption boundary |
 | [Demo runbook](docs/demo-runbook.md) | Isolated setup, recovery walkthrough, reset, verification and troubleshooting |
 | [Measured viewport results](docs/interface-visual-verification.json) | Synthetic role × viewport browser measurements |
@@ -223,7 +251,7 @@ See the [REST contract](docs/CONTRACT.md) for other state transitions, payloads,
 <h2 align="center">Boundaries</h2>
 
 - Single-process, local SQLite; no distributed write coordination, replicated queue, durable cross-process idempotency, or production load guarantee.
-- Local roles are simulation controls, not authenticated users, RBAC or tenant isolation. No dispatch gateway, reservation guarantee, real battery protocol, or equipment connection.
+- Demo role selection is only a simulation control. Organization rehearsal has locally authenticated roles and a single shared synthetic organization, not an IdP-backed identity service, production tenant isolation, external dispatch, reservation guarantee, real battery protocol, or equipment connection.
 - In-place reset is refused. Each new simulation uses a separate retained database; no silent history deletion.
 - Actual phone hardware, live hosted model compatibility, complete storage failure, and deployed disaster recovery remain unverified. This is a local prototype, not a public production service.
 

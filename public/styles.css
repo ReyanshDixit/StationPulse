@@ -1684,3 +1684,9 @@ body.modal-open { overflow: hidden; }
 .demo-step .btn { margin-top: 6px; }
 .demo-expected { color: var(--ink); }
 #guided-demo-guide code { overflow-wrap: anywhere; white-space: normal; }
+
+.auth-card { max-width: 460px; margin: 32px auto; padding: clamp(18px,5vw,32px); }
+.auth-card .form-label { margin-bottom: -4px; }
+.auth-card #auth-status:empty { display: none; }
+.auth-card .page-title { margin: 0; }
+#session-identity { overflow-wrap: anywhere; white-space: normal; max-width: min(250px,100%); }

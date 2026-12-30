@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 
 export async function startDemo() {
+  if (process.env.STATIONPULSE_MODE === 'organization' || process.env.STATIONPULSE_AUTH_FILE) throw new Error('Organization configuration cannot be used by the demo launcher. Use an independent simulation configuration.');
   process.env.STATIONPULSE_LLM_PROVIDER = 'none';
   process.env.OPENAI_API_KEY = '';
   process.env.GEMINI_API_KEY = '';

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "equipment_scope": {
+    "jurisdiction_ref": null,
+    "equipment_model_ref": null,
+    "firmware_revision_ref": null,
+    "installation_scope_ref": null,
+    "applicable_requirements_ref": null,
+    "requirements_matrix_sha256": null
+  },
+  "independent_assessment": {
+    "certification_body_ref": null,
+    "accreditation_scope_ref": null,
+    "certificate_ref": null,
+    "certificate_sha256": null,
+    "assessment_scope_ref": null,
+    "certificate_issued_date": null,
+    "certificate_valid_until_date": null
+  },
+  "operational_approval": {
+    "accountable_owner_role_ref": null,
+    "approval_record_ref": null,
+    "approval_record_sha256": null,
+    "approved_scope_ref": null,
+    "operational_approval_date": null
+  }
+}

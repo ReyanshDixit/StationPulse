@@ -45,7 +45,7 @@ export async function renderPartnerView(container,ctx) {
     const telemetry=station.latest_telemetry;
     const checks=policy.checkList;
     const latestCheck=new Map((bundle?.check_executions||[]).map(row=>[row.check_id,row]));
-    const reportModal=()=>guard.current(ticket)&&openNewFaultModal({stations,defaultStationId:station.id,reporterRole:'partner',onCreated:r=>{selectedStationId=r.incident.station_id;selectedIncidentId=r.incident.id;loadAndRender();}});
+    const reportModal=()=>guard.current(ticket)&&openNewFaultModal({stations,defaultStationId:station.id,reporterRole:'partner',authenticatedUser:ctx.authenticatedUser,onCreated:r=>{selectedStationId=r.incident.station_id;selectedIncidentId=r.incident.id;loadAndRender();}});
     const options=stations.map(s=>`<option value="${escapeHtml(s.id)}"${s.id===station.id?' selected':''}>${escapeHtml(s.name)}</option>`).join('');
     const incidentOptions=incidents.map(i=>`<option value="${escapeHtml(i.id)}"${i.id===selectedIncidentId?' selected':''}>${escapeHtml(i.code)} · ${escapeHtml(i.state)} · ${escapeHtml(i.title)}</option>`).join('');
 
@@ -99,7 +99,7 @@ export async function renderPartnerView(container,ctx) {
     container.querySelector('#partner-incident-select')?.addEventListener('change',e=>{selectedIncidentId=e.target.value;lastError=null;loadAndRender();});
     container.querySelector('#partner-report-btn')?.addEventListener('click',reportModal);
     if(!inc)return;
-    const actor={actor_role:'partner',actor_name:'Simulated partner'};
+    const actor={actor_role:'partner',actor_name:ctx.authenticatedUser?.username||'Simulated partner'};
     const open=()=>ctx.openIncident(inc.id);
     container.querySelector('#partner-open-detail')?.addEventListener('click',open);
     container.querySelector('#partner-goto-detail')?.addEventListener('click',open);
