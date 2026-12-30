@@ -32,6 +32,25 @@ Optional provider requires explicit configuration; deterministic fallback schema
 
 Keep `docs/CONTRACT.md` REST endpoints and response envelope. The following are proposed later-phase API/UI objectives under the user’s requested scope, not independently verified competition rules or domain gate requirements. Add local-only readiness (`GET /api/ready`: 200 only DB ready and valid audit, 503 on failed readiness), bounded 1 MiB body with actual 413 JSON response, malformed request 400, unsupported media type 415, structured redacted request logs, request/correlation ID and bounded rate limiting (target 120 reads/min and 30 writes/min per client, 429 + Retry-After; no external dependency). Reject untrusted origin/Host and keep default loopback; do not expose private state publicly. Role identity remains simulated and must be labeled; no real identities or technician dispatch. Restrict destructive reset to deliberate local demo action with history-generation boundary. User-authorized role views only, responsive 320/393/768/1440 px, keyboard/focus/dialog labels and 4.5:1 normal-text contrast; use locally packaged DM Sans or Figtree with safe fallback; no remote fonts necessary, no italics, clean 28px button radius where appropriate. No browser redesign or server implementation in this review.
 
+## Deterministic decision examples (synthetic only)
+
+| Input | Required decision |
+|---|---|
+| Mains missing, NaN, negative or non-numeric; temperature missing or invalid | Unknown unsafe, no authorization, request safe escalation/review; do not invent a measurement. |
+| Mains = 0 | HIGH outage; escalation when duration >10 min, no assumption of working charge. |
+| Mains 194.999 / 195 / 255 / 255.001 | Critical low / nominal / nominal / critical high. |
+| Pack temp 45 / 45.001 | Within demo ceiling / critical high. |
+| Charge voltage 55.999 / 56; current 7.999 / 8 | Technical failure / within threshold; technical failure / within threshold. |
+| Age = 600000 / 600001 ms telemetry; 900000 / 900001 ms verification | Fresh / stale; fresh / stale. |
+| Timestamp exactly 60000 / 60001 ms ahead | Within tolerance / reject. Invalid UTC timestamp always rejects. |
+| Confidence 0.549 / 0.55; failure count 1 / 2 | Escalate / no confidence trigger; no count trigger / escalate (other hazard rules still apply). |
+| Latest verification attempt B recorded after passing A, B stale or FAIL | B is latest by persisted attempt sequence, so gate blocks even if A is still fresh. |
+| Lock L1, completed matching assigned technician repair R1, then lock L2 | R1 cannot release L2; require completed R2 strictly after L2 and fresh pass V2 strictly after R2, then reviewed confirmation for V2. |
+| Active incident VERIFIED receives hazardous overlapping duplicate adding bay B1 | One transaction locks union, changes VERIFIED -> IN_REPAIR -> ESCALATED (both allowed edges in machine graph), appends two transitions and evidence; no stale approval survives. |
+| Confirmation references A but latest check B is a fresh PASS | 409; no new approved confirmation or state mutation; optional single denial event. |
+
+Audit replay is deterministic: scan rows by integer `seq` (not wall-clock or incident code); `INCIDENT_CREATED` must have null from-state and REPORTED target on first event for each incident. An event with both states equal to that replay state (e.g., CLOSURE_GATE_BLOCKED, DUPLICATE_REPORT_LINKED) is informational and does not change state. A differing from/to pair must exactly match one directed edge in JSON `transitions`, from must equal replay state, to becomes next replay state. All incident-bound events have valid known incident IDs; station/global events (e.g., SYSTEM_SEEDED, SIM_TELEMETRY_INJECTED) have null incident/from/to. After replay each incident must exist and match persisted state, and every persisted incident has a creation anchor. Refuse malformed/duplicate identity and illegal transitions independently from hash integrity. Audit integrity validation follows v1 exact ten ordered field values; v2 is NOT approved or implemented here.
+
 ## Frozen acceptance matrix
 
 | ID | Scenario / test oracle | Owner |

@@ -1783,7 +1783,7 @@
       "event_hash"
     ],
     "v2": "deferred_owner_approval",
-    "semantic_validation": "sequence replay separate from hash: incident creation, legal edges, continuity, no-op event, final state equality; non-incident events null states"
+    "semantic_validation": "Persisted seq order; first incident event INCIDENT_CREATED null->REPORTED; same-state informational events must match current replay state; differing pair must match graph and from must equal replay state; station/global null incident/from/to; final replay equals persisted incident state, every incident has creation anchor; reject illegal histories separately from hash. No v2 in this phase."
   },
   "confirmation_request_precondition": {
     "required_field": "verification_check_id",
@@ -1803,7 +1803,8 @@
     "same_scope": true,
     "requires_latest_lock_record_if_locked": true,
     "after_latest_lock": true,
-    "not_started_only": true
+    "not_started_only": true,
+    "multiple_locks": "latest lock invalidates earlier completed repair; require strict L2<R2<V2 in trusted recording/time order"
   },
   "duplicate_hazard_policy": "Before dedup return: evaluate hazard, expand union, invalidate prior scope verification; verified hazard uses VERIFIED -> IN_REPAIR -> ESCALATED; terminal linked new incident",
   "bounds": {
@@ -1820,5 +1821,48 @@
     "pack_max_inclusive": 45,
     "later_api_rate_quotas": "proposed, not domain gates"
   },
-  "denial_audit": "On valid chain one informational same-state denial allowed; no business mutation. On corrupted chain no append; bounded external diagnostic."
+  "denial_audit": "On valid chain one informational same-state denial allowed; no business mutation. On corrupted chain no append; bounded external diagnostic.",
+  "boundary_oracles": {
+    "mains_v": {
+      "negative_or_missing": "unknown_unsafe",
+      "0": "HIGH_OUTAGE",
+      "194.999": "CRITICAL_LOW",
+      "195": "nominal",
+      "255": "nominal",
+      "255.001": "CRITICAL_HIGH"
+    },
+    "pack_temp_c": {
+      "45": "within_ceiling",
+      "45.001": "CRITICAL_HIGH"
+    },
+    "charge_voltage_v": {
+      "55.999": "fail",
+      "56": "at_threshold"
+    },
+    "charge_current_a": {
+      "7.999": "fail",
+      "8": "at_threshold"
+    },
+    "telemetry_age_ms": {
+      "600000": "fresh",
+      "600001": "stale"
+    },
+    "verification_age_ms": {
+      "900000": "fresh",
+      "900001": "stale"
+    },
+    "future_skew_ms": {
+      "60000": "within_tolerance",
+      "60001": "reject"
+    },
+    "confidence": {
+      "0.549": "escalate",
+      "0.55": "no_confidence_trigger"
+    },
+    "failed_count": {
+      "1": "no_count_trigger",
+      "2": "escalate"
+    }
+  },
+  "verification_attempt_order": "latest by persisted attempt sequence, never caller observed_at order; stale/FAIL newer attempt invalidates older PASS"
 }
