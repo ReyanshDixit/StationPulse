@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 import { performance } from 'node:perf_hooks';
-import { CONFIG, getConfiguredEngineName } from '../config.js';
+import { CONFIG, getConfiguredEngineName, isDemoMode } from '../config.js';
 import { appendAuditEvent, verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
 import { containsCredentialText } from '../agent/tools.js';
 import { authorizeRead, authorizeMutation, authorizeBatteryMutation, driverStations, driverAlternatives } from './authorization.js';
@@ -53,6 +53,7 @@ const staticErrors = Object.freeze({
   AUTH_RATE_LIMITED: 'Sign-in limit reached; retry later.',
   AUTH_SESSION_CAPACITY: 'Local session capacity reached; retry later.',
   REQUEST_ERROR: 'The request could not be completed.',
+  VERIFICATION_MODE_REQUIRES_DEMO: 'Forced verification modes require explicit offline demo mode.',
   INVALID_JSON: 'Request body must be a valid UTF-8 JSON object.',
   INVALID_CONTENT_TYPE: 'Content-Type must be application/json with UTF-8 encoding.',
   UNSUPPORTED_CONTENT_ENCODING: 'Compressed request bodies are not supported.',
@@ -492,7 +493,7 @@ function batteryMutation(pathname) {
   return match?{kind:match[2],caseId:safeDecode(match[1])}:null;
 }
 const ok=(data,statusCode=200)=>({statusCode,payload:{ok:true,data}});
-async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore,auth,user}) {
+async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore,auth,user,requestId}) {
   const incMatch=pathname.match(/^\/api\/incidents\/([^/]+)\/([^/]+)$/);
   const reset=pathname==='/api/demo/reset';
   const batteryRoute=batteryMutation(pathname);
@@ -546,7 +547,7 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
           typeof rotateGeneration !== 'function') {
         throw createHttpError(409, 'RESET_REQUIRES_NEW_GENERATION');
       }
-      if (offlineDemo && getConfiguredEngineName() !== 'deterministic-fallback') throw createHttpError(409, 'DEMO_REQUIRES_OFFLINE');
+      if (offlineDemo && !isDemoMode()) throw createHttpError(409, 'DEMO_REQUIRES_OFFLINE');
       return ok(await rotateGeneration());
     }
     if (!readiness(db).ready) throw createHttpError(409,'AUDIT_CHAIN_INVALID');
@@ -573,7 +574,7 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
     const id=orgId??safeDecode(incMatch[1]);
     const station=db.prepare("SELECT s.is_simulated FROM incidents i JOIN stations s ON s.id=i.station_id WHERE i.id=? OR UPPER(i.code)=UPPER(?) LIMIT 1").get(id,id);
     if (station && station.is_simulated!==1) throw createHttpError(403,'SIMULATION_SCOPE_DENIED');
-    return ok(await INCIDENT_ACTIONS[incMatch[2]](db,id,body));
+    return ok(await INCIDENT_ACTIONS[incMatch[2]](db,id,body,{requestId}));
   };
   try {
     const {reply,replayed}=await storeFor(db,idempotencyStore).execute(key,fingerprint,operation);
@@ -586,7 +587,7 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
   }
 }
 
-export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore, auth, origin } = {}) {
+export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore, auth, origin, requestId } = {}) {
   const method = (req.method || 'GET').toUpperCase();
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
@@ -604,7 +605,7 @@ export async function handleApiRequest(req, res, { db, url, rotateGeneration, id
     if(auth&&!user){drainRejected(req);throw createHttpError(401,'AUTH_REQUIRED');}
     if(auth&&(method==='POST'||(method==='GET'&&req.headers['x-stationpulse-actor']!==undefined))&&(req.headers['x-stationpulse-actor']!==user.username||(req.headersDistinct?.['x-stationpulse-actor']?.length??1)!==1)){drainRejected(req);throw createHttpError(403,'AUTH_ACTOR_CHANGED');}
     if(auth&&method==='GET')authorizeRead(user,pathname);
-    if (method === 'POST') return await handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore,auth,user});
+    if (method === 'POST') return await handleMutation(req,res,{db,url,pathname,rotateGeneration,idempotencyStore,auth,user,requestId:requestId||res.getHeader('X-Request-ID')});
     if (method !== 'GET') { drainRejected(req); throw createHttpError(405,'METHOD_NOT_ALLOWED'); }
     if (pathname === '/api/ready') {
       const status=readiness(db);
@@ -617,6 +618,7 @@ export async function handleApiRequest(req, res, { db, url, rotateGeneration, id
         status: 'ok',
         mode: 'simulation',
         engine: getConfiguredEngineName(),
+        demo_mode: isDemoMode(),
         audit_chain: readiness(db).audit_chain,
       });
     }

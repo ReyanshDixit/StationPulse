@@ -4,7 +4,7 @@
  * and evaluates the deterministic verification gate outside any LLM.
  */
 
-import { CONFIG } from '../../config.js';
+import { CONFIG, isDemoMode } from '../../config.js';
 import { generateId, safeJsonParse, withTransaction, appendAuditEvent } from '../../db/database.js';
 import { evaluateVerificationGate } from '../../domain/closure-gate.js';
 import { generateDeterministicOutput } from '../llm-adapter.js';
@@ -16,7 +16,7 @@ const VERIFICATION_SCHEMA=strict({check_id:text(60),mode:{type:'string',enum:['A
 export function runVerificationStreamCore(
   db,
   incident,
-  { actorRole = 'agent', actorName = 'Verification Stream', mode = 'AUTO', note = '' } = {}
+  { actorRole = 'agent', actorName = 'Verification Stream', mode = 'AUTO', note = '', requestId = null } = {}
 ) {
   return withTransaction(db,()=>{
   assertCurrentIncident(db,incident,['VERIFYING']);
@@ -44,9 +44,11 @@ export function runVerificationStreamCore(
     incidentId: incident.id,
     agentRunId,
     actorRole,
+    requestId,
   });
 
   if (!toolRes.ok) {
+    if (mode !== 'AUTO' && !isDemoMode()) throw streamError('VERIFICATION_MODE_REQUIRES_DEMO','Forced verification modes require explicit offline demo mode.',403);
     const err = new Error('Simulated verification tool failed.');
     err.statusCode = 500;
     err.code = 'VERIFICATION_TOOL_FAILED';

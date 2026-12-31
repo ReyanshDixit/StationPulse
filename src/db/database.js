@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { CONFIG } from '../config.js';
+import { CONFIG, isDemoMode } from '../config.js';
 import { INCIDENT_STATES, canTransition } from '../shared/state-machine.js';
 import { evaluateClosureGate, sameBayScope } from '../domain/closure-gate.js';
 
 const closurePermits = new WeakMap();
+const verificationInsertPermits = new WeakMap();
 const transactionFrames = new WeakMap();
 const transactionAuditTrust = new WeakMap();
 let savepointCounter = 0;
@@ -130,12 +131,43 @@ export function initDatabase(dbPath = CONFIG.DB_PATH) {
     db.function('sp_known_state', state => Number(INCIDENT_STATES.includes(state)));
     db.function('sp_allowed_transition', (from, to) => Number(canTransition(from,to)));
     db.function('sp_can_close', id => Number(closurePermits.get(db)?.id === id));
+    db.function('sp_demo_mode', () => Number(isDemoMode()));
+    db.function('sp_verification_insert_permitted', () => Number((verificationInsertPermits.get(db) || 0) > 0));
     db.function('sp_can_restore', (station, bay) => { const permit=closurePermits.get(db); return Number(Boolean(permit && permit.station_id===station && safeJsonParse(permit.affected_bay_ids_json,[]).includes(bay))); });
     if (dbPath !== ':memory:') {
       db.exec('PRAGMA journal_mode = WAL;');
     }
     const schemaSql = fs.readFileSync(CONFIG.SCHEMA_PATH, 'utf8');
     db.exec(schemaSql);
+    const columns = table => db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name);
+    if (!columns('verification_checks').includes('verification_mode')) {
+      db.exec("ALTER TABLE verification_checks ADD COLUMN verification_mode TEXT NOT NULL DEFAULT 'AUTO' CHECK (verification_mode IN ('AUTO','FORCE_PASS','FORCE_FAIL','FORCE_STALE'))");
+      db.exec(`UPDATE verification_checks SET verification_mode = CASE
+        WHEN note LIKE '%FORCE_PASS%' THEN 'FORCE_PASS'
+        WHEN note LIKE '%FORCE_FAIL%' THEN 'FORCE_FAIL'
+        WHEN note LIKE '%FORCE_STALE%' THEN 'FORCE_STALE' ELSE verification_mode END`);
+    }
+    if (!columns('tool_invocations').includes('request_id')) {
+      db.exec('ALTER TABLE tool_invocations ADD COLUMN request_id TEXT');
+    }
+    db.exec(`CREATE TRIGGER IF NOT EXISTS trg_verification_force_requires_demo
+      BEFORE INSERT ON verification_checks
+      WHEN sp_verification_insert_permitted() = 0 OR (NEW.verification_mode != 'AUTO' AND sp_demo_mode() = 0)
+      BEGIN
+        SELECT RAISE(ABORT, 'Verification records require the bounded verification tool; forced modes require explicit offline demo mode');
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_verification_no_update
+      BEFORE UPDATE ON verification_checks
+      WHEN sp_verification_insert_permitted() = 0
+      BEGIN
+        SELECT RAISE(ABORT, 'Verification records are immutable outside the bounded verification tool');
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_verification_no_delete
+      BEFORE DELETE ON verification_checks
+      WHEN sp_verification_insert_permitted() = 0
+      BEGIN
+        SELECT RAISE(ABORT, 'Verification records are immutable outside the bounded verification tool');
+      END;`);
     return db;
   } catch(err) {
     try { db.close(); } catch {}
@@ -330,4 +362,14 @@ export function refreshStationStatus(db, stationId, nowIso = new Date().toISOStr
   const lockedOrDown = bays.filter((b) => ['UNAVAILABLE', 'LOCKED_SAFETY'].includes(b.status)).length;
   const status = lockedOrDown === bays.length ? 'OFFLINE' : lockedOrDown > 0 ? 'DEGRADED' : 'ONLINE';
   db.prepare('UPDATE stations SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso, stationId);
+}
+
+export function withVerificationInsertPermit(db, operation) {
+  verificationInsertPermits.set(db, (verificationInsertPermits.get(db) || 0) + 1);
+  try { return operation(); }
+  finally {
+    const remaining = (verificationInsertPermits.get(db) || 1) - 1;
+    if (remaining > 0) verificationInsertPermits.set(db, remaining);
+    else verificationInsertPermits.delete(db);
+  }
 }

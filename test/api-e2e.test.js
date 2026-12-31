@@ -4,6 +4,8 @@ import http from 'node:http';
 import { createApp } from '../src/server/app.js';
 import { initDatabase } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 
 async function withTestServer(fn) {
   const db = initDatabase(':memory:');

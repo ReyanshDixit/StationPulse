@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as pause } from 'node:timers/promises';
 import test from 'node:test';
 import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 import { appendAuditEvent, initDatabase } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { createApp } from '../src/server/app.js';

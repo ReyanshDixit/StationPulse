@@ -57,7 +57,7 @@ All parallel work streams MUST build strictly against this contract without alte
 - `POST /api/incidents/:id/assign-tech` (body `SCHEMAS.assignTechnician`) -> human `ops` assigns technician (`ESCALATED -> TECH_ASSIGNED`)
 - `POST /api/incidents/:id/start-repair` (body `SCHEMAS.startRepair`) -> `TECH_ASSIGNED/AWAITING_REPAIR -> IN_REPAIR`
 - `POST /api/incidents/:id/repair-evidence` (body `SCHEMAS.recordRepairEvidence`) -> appends repair log evidence; optionally moves to `VERIFYING`
-- `POST /api/incidents/:id/verify` (body `SCHEMAS.runVerification`) -> executes fresh (or simulated `FORCE_FAIL`/`FORCE_STALE`/`FORCE_PASS`) health/charge check, enforces verification gate (`VERIFYING -> VERIFIED` only on fresh PASS, else stays `IN_REPAIR`/`ESCALATED`)
+- `POST /api/incidents/:id/verify` (body `SCHEMAS.runVerification`) -> executes fresh health/charge check (simulated `FORCE_FAIL`/`FORCE_STALE`/`FORCE_PASS` fixtures only in explicit offline demo mode; otherwise HTTP 403 `VERIFICATION_MODE_REQUIRES_DEMO` with a `VERIFICATION_MODE_REJECTED` audit event), enforces verification gate (`VERIFYING -> VERIFIED` only on fresh PASS, else stays `IN_REPAIR`/`ESCALATED`)
 - `POST /api/incidents/:id/confirm` (body `SCHEMAS.confirmClosure`) -> records human confirmation (`APPROVE`/`REJECT`); rejects `agent` role; `REJECT` moves `VERIFIED -> IN_REPAIR`
 - `POST /api/incidents/:id/close` (body `SCHEMAS.closeIncident`) -> runs `evaluateClosureGate`; returns `409 CLOSURE_GATE_BLOCKED` with full `{ gate }` if ANY predicate fails; on success closes incident, restores safe bays, computes `sim_time_to_restore_min`
 - `GET /api/audit` (query `?incident_id=&limit=`) -> recent append-only audit events + `chain_status`

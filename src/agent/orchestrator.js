@@ -278,7 +278,7 @@ export function runDiagnosticsAfterCheck(db, incidentId, checkExecution) {
 export function runVerificationStream(
   db,
   incidentId,
-  { actorRole = 'agent', actorName = 'Verification Stream', mode = 'AUTO', note = '' } = {}
+  { actorRole = 'agent', actorName = 'Verification Stream', mode = 'AUTO', note = '', requestId = null } = {}
 ) {
   const incident = loadIncidentOrThrow(db, incidentId);
   assertCurrentIncident(db,incident,['VERIFYING']);
@@ -287,6 +287,7 @@ export function runVerificationStream(
     actorName,
     mode,
     note,
+    requestId,
   });
 
   return {

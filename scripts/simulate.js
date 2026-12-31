@@ -45,6 +45,7 @@ function verifyClosurePredicates(gate) {
 
 async function runSimulation() {
   process.env.STATIONPULSE_LLM_PROVIDER = 'none';
+  process.env.STATIONPULSE_DEMO_MODE = 'true';
   process.env.OPENAI_API_KEY = '';
   process.env.GEMINI_API_KEY = '';
   delete process.env.STATIONPULSE_LLM_TIMEOUT_MS;

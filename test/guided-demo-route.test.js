@@ -11,8 +11,8 @@ const guided = Object.freeze({ ...reset, offline_demo: true });
 const marker = 'FIXTURE_PROVIDER_MARKER_NOT_A_SECRET';
 
 function configure(t, provider, key = '') {
-  const original = { LLM_PROVIDER: CONFIG.LLM_PROVIDER, OPENAI_API_KEY: CONFIG.OPENAI_API_KEY, GEMINI_API_KEY: CONFIG.GEMINI_API_KEY };
-  Object.assign(CONFIG, { LLM_PROVIDER: provider, OPENAI_API_KEY: key, GEMINI_API_KEY: key });
+  const original = { LLM_PROVIDER: CONFIG.LLM_PROVIDER, OPENAI_API_KEY: CONFIG.OPENAI_API_KEY, GEMINI_API_KEY: CONFIG.GEMINI_API_KEY, DEMO_MODE: CONFIG.DEMO_MODE };
+  Object.assign(CONFIG, { LLM_PROVIDER: provider, OPENAI_API_KEY: key, GEMINI_API_KEY: key, DEMO_MODE: true });
   t.after(() => Object.assign(CONFIG, original));
 }
 
@@ -115,13 +115,13 @@ test('guided demo refuses every effective external provider, including uppercase
   f.unchanged();
 });
 
-test('provider selected without a key remains deterministic, without modifying runtime configuration', async t => {
+test('provider selected without a key remains deterministic but cannot enable demo fixtures, without modifying runtime configuration', async t => {
   configure(t, 'openai');
   t.mock.method(globalThis, 'fetch', () => assert.fail('no-key configuration must not fetch'));
   const f = await fixture(t);
   assert.equal((await f.request('/api/health')).body.data.engine, 'deterministic-fallback');
-  assert.equal((await f.request('/api/demo/reset', guided)).status, 200);
-  assert.equal(f.rotations(), 1);
+  assert.equal((await f.request('/api/demo/reset', guided)).status, 409);
+  assert.equal(f.rotations(), 0);
   assert.equal(CONFIG.LLM_PROVIDER, 'openai');
   assert.equal(CONFIG.OPENAI_API_KEY, '');
   assert.equal(fetch.mock.callCount(), 0);

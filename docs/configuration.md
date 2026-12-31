@@ -38,6 +38,7 @@ Inherited process environment variables take precedence over entries in the sele
 | Variable | Shipped default | Purpose and validation |
 |---|---|---|
 | `STATIONPULSE_MODE` | `simulation` | Choose the no-key guided demo or explicitly select `organization` for the authenticated rehearsal. |
+| `STATIONPULSE_DEMO_MODE` | `false` | Explicit offline demo flag. Only `true` enables the synthetic `FORCE_PASS`/`FORCE_FAIL`/`FORCE_STALE` verification fixtures, and only in simulation mode with provider `none`. Organization mode rejects `true` at startup. `npm run demo` sets it and guided-demo activation requires it; a plain simulation server leaves it off and cannot be switched into demo mode by a caller, so forced modes return HTTP 403 `VERIFICATION_MODE_REQUIRES_DEMO` and write a `VERIFICATION_MODE_REJECTED` audit event. |
 | `STATIONPULSE_AUTH_FILE` | Blank | Organization-only path to a privately provisioned account file. Leave blank for demo mode. |
 | `HOST` | `127.0.0.1` | Local-only address. `localhost`, `127.0.0.1`, and `::1` are permitted; public binds are rejected. |
 | `PORT` | `3000` | Integer 0–65535. Zero selects an ephemeral port; use the printed URL. |

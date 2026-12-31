@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS verification_checks (
   performed_by_name TEXT NOT NULL,
   note TEXT,
   is_simulated INTEGER NOT NULL DEFAULT 1,
+  verification_mode TEXT NOT NULL DEFAULT 'AUTO' CHECK (verification_mode IN ('AUTO','FORCE_PASS','FORCE_FAIL','FORCE_STALE')),
   observed_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
@@ -184,6 +185,7 @@ CREATE TABLE IF NOT EXISTS tool_invocations (
   validation_ok INTEGER NOT NULL,
   error_message TEXT,
   duration_ms INTEGER NOT NULL DEFAULT 0,
+  request_id TEXT,
   created_at TEXT NOT NULL
 );
 

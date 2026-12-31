@@ -5,13 +5,14 @@ import { api } from '../public/js/api.js';
 import { confirmedDemoRotation, guidedDemoStatus, demoDestination, renderDemoWalkthrough, DEMO_SCENARIOS } from '../public/js/demo-guide.js';
 
 const chain = { valid: true, hash_valid: true, semantic_history: { valid: true } };
-const health = { status: 'ok', mode: 'simulation', engine: 'deterministic-fallback', audit_chain: chain };
+const health = { status: 'ok', mode: 'simulation', engine: 'deterministic-fallback', demo_mode: true, audit_chain: chain };
 
 test('guided demo fails closed unless the local offline engine and both audit checks are verified', () => {
   assert.equal(guidedDemoStatus(health), 'ready');
   for (const engine of ['llm-openai', 'llm-gemini', '', undefined]) {
     assert.equal(guidedDemoStatus({ ...health, engine }), 'provider');
   }
+  assert.equal(guidedDemoStatus({ ...health, demo_mode: false }), 'provider');
   assert.equal(guidedDemoStatus(null), 'unavailable');
   assert.equal(guidedDemoStatus({ ...health, mode: 'live' }), 'unavailable');
   assert.equal(guidedDemoStatus({ ...health, status: 'error' }), 'unavailable');

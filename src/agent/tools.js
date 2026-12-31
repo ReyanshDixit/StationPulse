@@ -3,7 +3,7 @@
  * Every invocation (including schema validation failures) is persisted to tool_invocations.
  */
 
-import { CONFIG } from '../config.js';
+import { CONFIG, isDemoMode } from '../config.js';
 import { driverEligibility } from '../services/driver-eligibility.js';
 import { createHash } from 'node:crypto';
 import recoveryContract from '../../docs/recovery-contract.json' with { type: 'json' };
@@ -20,6 +20,8 @@ import {
   verifyAuditChain,
   verifyAuditHistory,
   isClosureAuthorized,
+  appendAuditEvent,
+  withVerificationInsertPermit,
 } from '../db/database.js';
 import { evaluateVerificationCheckRecord, sameBayScope } from '../domain/closure-gate.js';
 import { evaluateScopedSafety, detectHazards, validateAgentTextSafety } from '../domain/safety-gate.js';
@@ -466,6 +468,11 @@ function prepareTechnicianHandoffHandler(db, input, { incidentId }) {
 
 function runHealthVerificationCheckHandler(db, input, { incidentId, actorRole }) {
   const { incident_id, station_id, bay_ids, mode = 'AUTO' } = input;
+  if (mode !== 'AUTO' && !isDemoMode()) {
+    const err = new Error('Forced verification modes require explicit offline demo mode');
+    err.code = 'VERIFICATION_MODE_REQUIRES_DEMO';
+    throw err;
+  }
   const incident = db.prepare('SELECT * FROM incidents WHERE id = ?').get(incident_id);
   if (!incident) {
     const err = new Error(`Incident not found: ${incident_id}`);
@@ -548,15 +555,15 @@ function runHealthVerificationCheckHandler(db, input, { incidentId, actorRole })
   const failureReasons = techEval.reasons;
 
   const checkId = generateId('ver');
-  db.prepare(`
+  withVerificationInsertPermit(db, () => db.prepare(`
     INSERT INTO verification_checks (
       id, incident_id, station_id, bay_ids_json,
       health_ok, charge_cycle_ok, soh_ok,
       voltage_v, current_a, temp_c,
       result, failure_reasons_json,
       performed_by_role, performed_by_name, note,
-      is_simulated, observed_at, expires_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'agent', 'Verification Stream', ?, 1, ?, ?)
+      is_simulated, verification_mode, observed_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'agent', 'Verification Stream', ?, 1, ?, ?, ?)
   `).run(
     checkId,
     incident_id,
@@ -571,9 +578,10 @@ function runHealthVerificationCheckHandler(db, input, { incidentId, actorRole })
     result,
     JSON.stringify(failureReasons),
     note,
+    mode,
     observedAt,
     expiresAt
-  );
+  ));
 
   return {
     id: checkId,
@@ -669,7 +677,7 @@ export const TOOL_DEFINITIONS = Object.freeze(INTERNAL_DEFINITIONS.map(({name, d
     outputSchema: TOOL_CONTRACT[name].success,
     failureSchema: TOOL_CONTRACT[name].failure,
     handler: (db,input,context={}) => {
-      const safeContext=readEnvelope(context,['incidentId','agentRunId','actorRole']);
+      const safeContext=readEnvelope(context,['incidentId','agentRunId','actorRole','requestId']);
       return invokeTool(db,safeContext ? {...safeContext,toolName:name,input} : null);
     }
   })
@@ -690,7 +698,8 @@ const SAFE_ERRORS = {
   TOOL_LOG_FAILED: 'Tool invocation log unavailable',
   AUDIT_INVALID: 'Tool mutation denied by audit integrity gate',
   NOT_SIMULATED: 'Tool denied for non-simulated station',
-  TRANSACTION_ROLLED_BACK: 'Tool result discarded after transaction rolled back'
+  TRANSACTION_ROLLED_BACK: 'Tool result discarded after transaction rolled back',
+  VERIFICATION_MODE_REQUIRES_DEMO: 'Forced verification modes require explicit offline demo mode'
 };
 function toolError(code) {
   const error = new Error(SAFE_ERRORS[code]);
@@ -840,8 +849,9 @@ function readEnvelope(value, allowedKeys) {
 }
 
 export function invokeTool(db, envelope) {
-  const outer=readEnvelope(envelope,['toolName','input','incidentId','agentRunId','actorRole']);
-  let {toolName,input,incidentId=null,agentRunId=null,actorRole=null}=outer||Object.create(null);
+  const outer=readEnvelope(envelope,['toolName','input','incidentId','agentRunId','actorRole','requestId']);
+  let {toolName,input,incidentId=null,agentRunId=null,actorRole=null,requestId=null}=outer||Object.create(null);
+  if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(requestId)) requestId = null;
   const startMs = Date.now();
   const createdAt = new Date(startMs).toISOString();
   const invocationId = generateId('ti');
@@ -872,11 +882,11 @@ export function invokeTool(db, envelope) {
     const outputSummary = result.ok ? summarizeJson(result.output,contract.success.properties.output,inspectJson(result.output)) : null;
     const args = [invocationId, agentRun && agentRun.incident_id === incidentId ? agentRun.id : null,
       incident?.id || null, name, inputJson, JSON.stringify(outputSummary), result.ok ? 1 : 0,
-      result.ok ? null : result.error, Math.max(0,Date.now()-startMs), createdAt];
+      result.ok ? null : result.error, Math.max(0,Date.now()-startMs), requestId, createdAt];
     const insert = () => db.prepare(`
       INSERT INTO tool_invocations
-        (id,agent_run_id,incident_id,tool_name,input_json,output_json,validation_ok,error_message,duration_ms,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
+        (id,agent_run_id,incident_id,tool_name,input_json,output_json,validation_ok,error_message,duration_ms,request_id,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)
     `).run(...args);
     function afterRollback() {
       if (result.ok) {
@@ -925,7 +935,7 @@ export function invokeTool(db, envelope) {
         if (station && station.is_simulated!==1) throw toolError('NOT_SIMULATED');
       }
       if (toolDef.sideEffect==='WRITE_SIMULATED' && (!verifyAuditChain(db).valid || (outerActive ? !hasTrustedTransactionAudit(db) : !verifyAuditHistory(db).valid))) throw toolError('AUDIT_INVALID');
-      const output = toolDef.handler(db,input,{incidentId,agentRunId,actorRole});
+      const output = toolDef.handler(db,input,{incidentId,agentRunId,actorRole,requestId});
       const result = {ok:true,tool_name:name,output,validation_ok:true};
       if (!inspectJson(result).valid || !validateSchema(contract.success,result).ok) throw toolError('INVALID_OUTPUT');
       persistResult(result);
@@ -940,10 +950,31 @@ export function invokeTool(db, envelope) {
     if (contract && !validateSchema(contract.failure,result).ok) throw new Error('Invalid internal failure envelope');
     try {
       persistResult(result);
-      return result;
     } catch {
       diagnostic(invocationId,name,'LOG_UNAVAILABLE');
       return failure(SAFE_ERRORS.TOOL_LOG_FAILED);
     }
+    if (name === 'run_health_verification_check' && ['FORCE_PASS','FORCE_FAIL','FORCE_STALE'].includes(input?.mode) && !isDemoMode()) {
+      const eventId = `evt_reject_${invocationId.slice(3)}`;
+      const appendRejection = () => {
+        if (db.prepare('SELECT event_id FROM audit_events WHERE event_id=?').get(eventId)) return;
+        const current = incident ? db.prepare('SELECT state FROM incidents WHERE id=?').get(incident.id) : null;
+        appendAuditEvent(db, {
+          eventId,
+          incidentId: current ? incident.id : null,
+          eventType: 'VERIFICATION_MODE_REJECTED',
+          fromState: current?.state ?? null,
+          toState: current?.state ?? null,
+          actorRole: ['partner','ops','technician','driver','agent','system'].includes(actorRole) ? actorRole : 'agent',
+          actorName: 'Verification Stream',
+          payload: { mode: input?.mode || null, incident_id: typeof input?.incident_id === 'string' ? input.incident_id.slice(0, 60) : null, request_id: requestId, tool_invocation_id: invocationId, reason: 'FORCE_MODE_REQUIRES_DEMO' },
+        });
+        if (isTransactionActive(db)) onTransactionRollback(db, appendRejection);
+      };
+      try {
+        appendRejection();
+      } catch { diagnostic(invocationId,name,'REJECTION_AUDIT_FAILED'); return failure(SAFE_ERRORS.TOOL_LOG_FAILED); }
+    }
+    return result;
   }
 }

@@ -1,4 +1,4 @@
-import { CONFIG } from '../config.js';
+import { CONFIG, isDemoMode } from '../config.js';
 import { HUMAN_ROLES } from '../shared/schemas.js';
 import { APPROVED_CHECK_MAP } from '../shared/catalog.js';
 import { detectHazards, evaluateScopedSafety } from './safety-gate.js';
@@ -94,6 +94,7 @@ function evidenceStatus(db,incident,{nowMs=Date.now(),maxAgeMs=CONFIG.MAX_VERIFI
   const tech=technicalReasons(latest);
   const scope=Boolean(latest && latest.incident_id===incident.id && latest.station_id===incident.station_id && sameBayScope(incident.affected_bay_ids_json, latest.bay_ids_json) && latest.is_simulated===1);
   if (!scope) tech.push('Verification evidence does not match the complete simulated incident scope.');
+  if (latest && latest.verification_mode && latest.verification_mode !== 'AUTO' && !isDemoMode()) tech.push('Forced verification evidence is not valid outside explicit offline demo mode.');
   const record=evaluateVerificationCheckRecord(latest,{nowMs,maxAgeMs});
   const expires=timestamp(latest?.expires_at);
   const fresh=record.fresh && finite(expires) && expires>=nowMs && expires>timestamp(latest?.observed_at);
