@@ -414,8 +414,8 @@ pre,
   font-size: var(--text-meta);
   font-weight: 600;
   color: var(--ink-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .kpi-value {
@@ -611,8 +611,8 @@ table.data-table thead th {
   padding: var(--space-2) var(--space-4);
   font-size: var(--text-meta);
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.045em;
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--ink-secondary);
   background: var(--surface-subtle);
   border-bottom: 1px solid var(--border);
@@ -710,7 +710,7 @@ table.data-table tbody tr.is-locked td:first-child {
 .bay-tile__state {
   font-size: var(--text-meta);
   font-weight: 600;
-  text-transform: uppercase;
+  text-transform: none;
   letter-spacing: 0.02em;
   margin-top: var(--space-1);
 }
@@ -932,7 +932,7 @@ table.data-table tbody tr.is-locked td:first-child {
   font-size: var(--text-meta);
   font-weight: 600;
   color: var(--ink-secondary);
-  text-transform: uppercase;
+  text-transform: none;
   letter-spacing: 0.03em;
 }
 
@@ -1340,7 +1340,7 @@ details.log-item summary:hover {
   font-size: var(--text-meta);
   font-weight: 600;
   color: var(--ink-secondary);
-  text-transform: uppercase;
+  text-transform: none;
 }
 
 .alt-stat__val {
@@ -1538,8 +1538,8 @@ details.log-item summary:hover {
 .subhead {
   font-size: var(--text-heading-sm);
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.045em;
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--ink-secondary);
   margin: 0 0 var(--space-1);
 }
@@ -1789,3 +1789,56 @@ table.data-table tbody td { padding: var(--space-2) var(--space-3); }
 
 .brand-mark { color: var(--surface); }
 .brand-mark svg > rect:first-child { fill: var(--accent); }
+
+.workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 1440px; margin-inline: auto; min-height: calc(100vh - 58px); }
+.workspace-layout > .app-main { min-width: 0; }
+.workspace-layout .track-tabs { margin: 0; width: 100%; padding: var(--space-3) var(--space-3) 0; align-self: start; }
+.workspace-layout .track-tab { text-align: left; border-radius: var(--radius-sm); }
+.audit-verification { background: transparent; display: inline-flex; gap: var(--space-1); align-items: center; color: var(--ink-secondary); }
+.audit-verification.is-invalid { color: var(--danger); }
+#guided-demo-btn { background: transparent; color: var(--accent); }
+.kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); border: 0; background: transparent; gap: var(--space-3); overflow: visible; }
+.kpi-cell { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); padding: var(--space-4); }
+.kpi-cell:last-child { border-right: 1px solid var(--border); }
+.kpi-secondary { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); align-items: baseline; padding: var(--space-1) var(--space-2); color: var(--ink-secondary); font-size: var(--text-table); }
+.kpi-secondary strong { color: var(--ink); font-weight: 700; margin-inline-start: var(--space-1); }
+.incident-row { position: relative; cursor: pointer; border-left: 3px solid var(--border-strong); }
+.incident-row--low { border-left-color: var(--border-strong); }
+.incident-row--medium { border-left-color: var(--info); }
+.incident-row--high { border-left-color: var(--caution); }
+.incident-row--critical, .incident-row.is-locked { border-left-color: var(--danger); }
+.incident-row:hover { background: var(--surface-hover); }
+.incident-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); text-align: left; min-width: 0; }
+.incident-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); color: var(--ink-secondary); font-size: var(--text-meta); margin-top: var(--space-1); }
+.incident-chevron { appearance: none; border: 0; background: transparent; color: var(--accent); padding: var(--space-2); font-size: var(--text-heading-sm); cursor: pointer; }
+.incident-chevron:hover { background: var(--surface-subtle); }
+@media (min-width: 1000px) {
+  .workspace-layout:has(.track-tabs:not([hidden])) { grid-template-columns: 200px minmax(0, 1fr); }
+  .workspace-layout .track-tabs { display: flex; flex-direction: column; align-items: stretch; align-self: stretch; padding: var(--space-5) var(--space-3); border-right: 1px solid var(--border); background: var(--surface); gap: var(--space-1); }
+  .workspace-layout .track-tab { min-height: 40px; padding: var(--space-2) var(--space-3); }
+}
+@media (max-width: 600px) {
+  .kpi-strip { gap: var(--space-2); }
+  .kpi-cell { padding: var(--space-2); }
+  .kpi-cell .kpi-label { white-space: normal; }
+  .kpi-value { font-size: var(--text-heading-md); }
+  .kpi-secondary { gap: var(--space-1) var(--space-2); padding-inline: 0; }
+}
+
+.sr-only, .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.incident-row .incident-main, .incident-row .incident-meta { overflow-wrap: anywhere; }
+
+.incident-list { list-style: none; margin: 0; padding: 0; }
+.incident-list > .incident-row:not(:last-child) { border-bottom: 1px solid var(--border); }
+.incident-open { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; align-items: center; gap: var(--space-1) var(--space-3); width: 100%; min-width: 0; padding: var(--space-3) var(--space-4); border: 0; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
+.incident-open .incident-main { grid-column: 1; }
+.incident-open .incident-meta { grid-column: 1; margin-top: 0; }
+.incident-open .incident-chevron { grid-column: 2; grid-row: 1 / 3; align-self: center; padding: 0; }
+.incident-open:focus-visible { outline-offset: -3px; }
+.incident-meta > span + span::before { content: "·"; color: var(--ink-muted); margin-inline-end: var(--space-1); }
+#ops-state-filter, #ops-sim-tel-form .select { width: auto; padding: var(--space-1) var(--space-2); font-size: var(--text-meta); }
+@media (max-width: 600px) {
+  .incident-open { padding: var(--space-3); gap: var(--space-1); }
+  .incident-main .cell-primary { flex-basis: 100%; }
+  .incident-main .cell-secondary { flex-basis: 100%; }
+}

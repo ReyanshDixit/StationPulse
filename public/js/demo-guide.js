@@ -6,7 +6,7 @@ export const DEMO_SCENARIOS = Object.freeze([
     title: 'Guided recovery',
     initial: 'GUIDED_CHECKS · STN-NCR-01 · B2',
     steps: [
-      ['Operations: select STN-NCR-01, B2 and HEALTHY in Station Health Overview. Click Simulate Telemetry. This refreshes evidence, not availability.', 'Open Operations', { role: 'ops' }],
+      ['Operations: select STN-NCR-01, B2 and HEALTHY in Station Health Overview. Click Simulate telemetry. This refreshes evidence, not availability.', 'Open Operations', { role: 'ops' }],
       ['Partner: select INC-1001. Record simulated PASS fixture outcomes for the displayed approved checks. The server must first permit each outcome. Wait for VERIFYING, then run simulated AUTO verification.', 'Open Partner', { role: 'partner', station: 'STN-NCR-01' }],
       ['Review the exact current passing verification and explicitly attest as Partner. Approval is not automatic.', 'Review as Partner', { role: 'partner', incident: 'inc_seed_1001' }],
       ['Operations: close and restore simulated bays only after all seven closure predicates pass.', 'Review closure', { role: 'ops', incident: 'inc_seed_1001' }],
@@ -39,9 +39,9 @@ export const DEMO_SCENARIOS = Object.freeze([
 ]);
 
 export const DEMO_EXTRAS = Object.freeze([
-  ['Before INC-1001 closes, use New Fault Report → Duplicate of INC-1001 in Operations. The matching report should link to the existing open incident.', 'Try duplicate report', { role: 'ops' }],
+  ['Before INC-1001 closes, use New fault report → Duplicate of INC-1001 in Operations. The matching report should link to the existing open incident.', 'Try duplicate report', { role: 'ops' }],
   ['Driver: inspect eligible fresh alternatives at STN-NCR-02. Distances, ETA and pack stock are synthetic estimates, not reservations.', 'Explore Driver', { role: 'driver', station: 'STN-NCR-02' }],
-  ['Click the Audit badge in the header. Require valid hash integrity and incident-history replay; inspect failure reasons instead of bypassing an invalid audit.', 'Open Operations', { role: 'ops' }],
+  ['Use Audit verification in the header. Require valid hash integrity and incident-history replay; inspect failure reasons instead of bypassing an invalid audit.', 'Open Operations', { role: 'ops' }],
 ]);
 
 const destinations = [...DEMO_SCENARIOS.flatMap(scenario => scenario.steps), ...DEMO_EXTRAS].map(step => step[2]);
@@ -72,15 +72,15 @@ export function renderDemoWalkthrough() {
     <button type="button" class="btn btn--sm" data-demo-destination="${index++}" disabled>${escapeHtml(action)}</button>
   </li>`).join('');
   return `<div class="demo-walkthrough">
-    <p class="text-sm secondary">Explore all three workflows on a fresh generation. Reopen Demo mode from any workspace to find your next action. Test outcomes and role selections are local simulation fixtures only; no real equipment, identity, notification or external provider call is part of this walkthrough.</p>
+    <p class="text-sm secondary">Explore all three workflows and reopen the guide from any workspace. Local fixtures only: no real equipment, identity, notification or external provider call.</p>
     <section class="demo-scenario">
-      <div class="demo-scenario__heading"><span class="text-xs mono">TRACK 1</span><h3>Right battery, right driver</h3></div>
+      <div class="demo-scenario__heading"><h3>Track 1 · Right battery, right driver</h3></div>
       <ol class="demo-steps">
         <li class="demo-step"><p>As Operations, select STN-NCR-04, fictional alias <code>demo-driver</code>, 25 km and Light load. Review the decision: a suitable pack is recorded as issued, not ready stock. Try STN-NCR-02, 120 km and Heavy load with a different fictional alias to see no suitable pack.</p><button type="button" class="btn btn--sm" data-demo-track="allocate" data-demo-role="ops" disabled>Open allocation</button></li>
       </ol><p class="demo-expected text-sm"><strong>Expected:</strong> Trip-fit explanation and a custody receipt or safe refusal. Modeled range is not a physical guarantee.</p>
     </section>
     <section class="demo-scenario">
-      <div class="demo-scenario__heading"><span class="text-xs mono">TRACK 2</span><h3>Who has the battery?</h3></div>
+      <div class="demo-scenario__heading"><h3>Track 2 · Who has the battery?</h3></div>
       <ol class="demo-steps">
         <li class="demo-step"><p>Use the allocated pack's custody record. As Operations, report a handover from the station to <code>repair:demo-tech</code> even though the recorded holder is <code>driver:demo-driver</code>; name <code>demo-driver</code> as the respondent. The mismatch creates a case without declaring blame or inventing a transfer. Record separate supporting evidence.</p><button type="button" class="btn btn--sm" data-demo-track="custody" data-demo-role="ops" disabled>Open custody</button></li>
         <li class="demo-step"><p>Switch to Driver, open the case addressed to <code>demo-driver</code> and submit a fictional response to the evidence.</p><button type="button" class="btn btn--sm" data-demo-track="custody" data-demo-role="driver" disabled>Respond as Driver</button></li>
