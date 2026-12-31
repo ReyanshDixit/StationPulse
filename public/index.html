@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>StationPulse — EV Swap Station Recovery &amp; Service Restoration</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='6' fill='%230A7B5C'/%3E%3Cpath d='M5.5 14.5H10L12.1 9.5L15.4 18.5L17.6 14.5H22.5' stroke='%23FFFFFF' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='6' fill='black'/%3E%3Cpath d='M5.5 14.5H10L12.1 9.5L15.4 18.5L17.6 14.5H22.5' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -14,9 +14,9 @@
       <a href="#ops" class="brand" id="brand-home" aria-label="StationPulse home">
         <span class="brand-mark" aria-hidden="true">
           <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect width="28" height="28" rx="6" fill="#0A7B5C" />
-            <rect x="6.5" y="6.5" width="15" height="15" rx="3" stroke="#FFFFFF" stroke-width="1.6" stroke-opacity="0.35" />
-            <path d="M5.5 14.5H10L12.1 9.5L15.4 18.5L17.6 14.5H22.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <rect width="28" height="28" rx="6" fill="currentColor" />
+            <rect x="6.5" y="6.5" width="15" height="15" rx="3" stroke="currentColor" stroke-width="1.6" stroke-opacity="0.35" />
+            <path d="M5.5 14.5H10L12.1 9.5L15.4 18.5L17.6 14.5H22.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </span>
         <span class="brand-copy">
@@ -37,11 +37,11 @@
           <span class="dot dot--muted" id="readiness-dot" aria-hidden="true"></span>
           <span id="readiness-text">Simulation · Checking</span>
         </span>
-        <button type="button" class="status-chip status-chip--audit" id="audit-badge-btn" title="Verify SHA-256 append-only audit hash chain">
+        <button type="button" class="btn btn--ghost btn--sm audit-verification" id="audit-badge-btn" title="Verify SHA-256 append-only audit hash chain">
           <span class="dot dot--muted" id="audit-badge-dot" aria-hidden="true"></span>
           <span id="audit-badge-text">Audit Chain …</span>
         </button>
-        <button type="button" class="btn btn--primary btn--sm" id="guided-demo-btn" aria-haspopup="dialog">
+        <button type="button" class="btn btn--ghost btn--sm" id="guided-demo-btn" aria-haspopup="dialog">
           Demo mode
         </button>
         <span id="session-identity" class="status-chip" hidden></span>
@@ -51,19 +51,22 @@
         </button>
       </div>
     </div>
-    <nav class="track-tabs" id="track-navigation" aria-label="Battery and station workflows" hidden>
-    <button type="button" class="track-tab" data-track="recovery">Station recovery</button>
-    <button type="button" class="track-tab" data-track="allocate">Battery allocation</button>
-    <button type="button" class="track-tab" data-track="custody">Battery custody</button>
-  </nav>
   </header>
 
-  <main id="app-view" class="app-main" tabindex="-1" aria-label="StationPulse workspace" aria-busy="true">
-    <div class="loading-panel" role="status">
-      <span class="spinner" aria-hidden="true"></span>
-      <span>Loading StationPulse control plane…</span>
-    </div>
-  </main>
+  <div class="workspace-layout">
+    <nav class="track-tabs" id="track-navigation" aria-label="Battery and station workflows" hidden>
+      <button type="button" class="track-tab" data-track="recovery">Station recovery</button>
+      <button type="button" class="track-tab" data-track="allocate">Battery allocation</button>
+      <button type="button" class="track-tab" data-track="custody">Battery custody</button>
+    </nav>
+
+    <main id="app-view" class="app-main" tabindex="-1" aria-label="StationPulse workspace" aria-busy="true">
+      <div class="loading-panel" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Loading StationPulse…</span>
+      </div>
+    </main>
+  </div>
 
   <div id="modal-root"></div>
   <div id="toast-root" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
