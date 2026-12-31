@@ -116,7 +116,7 @@ function readStationTelemetryHandler(db, input, { incidentId }) {
     station_status: station.status,
     bay_requested: bay_id || null,
     bay_matched: bayMatched,
-    telemetry: telemetry || null,
+    telemetry: telemetry ? (({ provenance_source, ...rest }) => rest)(telemetry) : null,
     fresh: fresh && (!bay_id || bayMatched) && inScope,
     age_minutes,
     max_age_minutes: round1(CONFIG.MAX_TELEMETRY_AGE_MS / 60000),

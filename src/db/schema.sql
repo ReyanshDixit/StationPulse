@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS telemetry_snapshots (
   error_code TEXT,
   network_status TEXT NOT NULL DEFAULT 'CONNECTED', -- CONNECTED | INTERMITTENT | OFFLINE
   observed_at TEXT NOT NULL,
-  is_simulated INTEGER NOT NULL DEFAULT 1
+  is_simulated INTEGER NOT NULL DEFAULT 1,
+  provenance_source TEXT NOT NULL DEFAULT 'seed'
 );
 
 CREATE TABLE IF NOT EXISTS incidents (

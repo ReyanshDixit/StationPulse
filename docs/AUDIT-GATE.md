@@ -38,8 +38,12 @@ was published, deployed, or submitted.
   `docs/local-advisory-evidence.json`).
 - Full WCAG audit and native phone hardware (browser contrast/viewport
   measured at `a07647a`: 16/16 cells, 1,940 probes, min 4.6:1).
-- Physical equipment, phone hardware, full WCAG audit.
-- Production capacity/SLA, distributed deployment, disaster recovery.
+- Physical equipment certification (adapter contract + HIL simulator
+  proven in `test/equipment-hil.test.js`; real source denied), phone
+  hardware, full WCAG audit.
+- Production capacity/SLA (local load observation in
+  `docs/load-evidence.json` only), distributed deployment, disaster
+  recovery, live public deployment.
 - SSO/MFA, tenant isolation, custody anchoring, equipment certification.
 - Database-file writer in unkeyed mode; keyed mode (required deployed)
   HMACs verification/audit rows and anchors the audit head externally,
