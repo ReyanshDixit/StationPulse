@@ -100,7 +100,7 @@ test('guided demo refuses every effective external provider, including uppercase
   configure(t, 'openai', marker);
   t.mock.method(globalThis, 'fetch', () => assert.fail('provider must not be called'));
   const f = await fixture(t);
-  for (const provider of ['openai', 'OPENAI', 'gemini', 'GEMINI']) {
+  for (const provider of ['openai', 'OPENAI', 'gemini', 'GEMINI', 'ollama', 'OLLAMA']) {
     CONFIG.LLM_PROVIDER = provider;
     const health = await f.request('/api/health');
     assert.equal(health.body.data.engine, 'llm-' + provider.toLowerCase());

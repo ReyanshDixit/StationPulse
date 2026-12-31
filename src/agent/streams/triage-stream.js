@@ -272,11 +272,39 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
     };
   };
 
+  const readEvidence = tool => {
+    const current = db.prepare('SELECT * FROM incidents WHERE id=?').get(incident.id);
+    if (!guidanceAllowed || !current || JSON.stringify(current) !== JSON.stringify(incident) || triageBasis(db,current) !== basis) return null;
+    assertCurrentIncident(db,incident,['TRIAGING']);
+    const inputs = {
+      read_station_telemetry: { station_id: incident.station_id, bay_id: affectedBays[0] },
+      get_approved_checks: { category: incident.category },
+      find_driver_alternatives: { origin_station_id: incident.station_id, min_charged_batteries: 1 },
+    };
+    if (!Object.hasOwn(inputs,tool)) return null;
+    const observed = invokeTool(db,{toolName:tool,input:inputs[tool],incidentId:incident.id,agentRunId});
+    const log = db.prepare('SELECT id,validation_ok FROM tool_invocations WHERE agent_run_id=? AND tool_name=? ORDER BY rowid DESC LIMIT 1').get(agentRunId,tool);
+    if (!observed.ok || log?.validation_ok !== 1) return null;
+    const out = observed.output;
+    let evidence;
+    if (tool === 'read_station_telemetry') {
+      if (!out.fresh || !out.bay_matched || out.telemetry?.is_simulated !== 1) return null;
+      const t = out.telemetry;
+      evidence = { fresh: true, mains_v: t.mains_voltage_v, output_v: t.output_voltage_v, current_a: t.output_current_a, temp_c: t.pack_temp_c, error_present: Boolean(t.error_code) };
+    } else if (tool === 'get_approved_checks') {
+      evidence = { check_ids: buildFallback().recommended_check_ids.filter(id => out.check_ids.includes(id)) };
+    } else if (tool === 'find_driver_alternatives') {
+      evidence = { fresh_eligible_count: out.alternatives.filter(a => a.telemetry_fresh && a.recommended).length, ready_packs: out.top_recommendation?.ready_batteries_count ?? 0, eta_minutes: out.top_recommendation?.eta_minutes ?? null };
+    }
+    return {invocation_id:log.id,evidence};
+  };
+
   const llmRes=await generateStructuredOutput({
       stream:'triage',
       input:{category:incident.category,telemetry_fresh:telemetryFresh},
       fallbackBuilder:buildFallback,
       outputSchema:TRIAGE_OUTPUT_SCHEMA,
+      readEvidence,
   });
   const current=db.prepare('SELECT * FROM incidents WHERE id=?').get(incident.id);
   if(!current||JSON.stringify(current)!==JSON.stringify(incident)||triageBasis(db,current)!==basis) throw streamError('STALE_TRIAGE','Scoped incident evidence or freshness changed during triage.');
@@ -286,7 +314,11 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
   const checkValidation=validateRecommendedChecks(llmRes.data.recommended_check_ids);
   const applicable=new Set(catalogChecks.map(check=>check.id));
   const rejectedIds=[...checkValidation.rejectedIds,...checkValidation.approvedIds.filter(id=>!applicable.has(id))];
-  const safeCheckIds=guidanceAllowed ? local.recommended_check_ids.filter(id=>applicable.has(id)) : [];
+  const localSafeIds = local.recommended_check_ids.filter(id=>applicable.has(id));
+  const priority = llmRes.model_trace?.prioritized_check_id;
+  const safeCheckIds = guidanceAllowed
+    ? localSafeIds.includes(priority) ? [priority,...localSafeIds.filter(id=>id!==priority)] : localSafeIds
+    : [];
   const textSafety=validateAgentTextSafety(local.summary);
 
   const structuredOutput = {
@@ -298,6 +330,8 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
     telemetry_fresh: telemetryFresh,
     telemetry_age_minutes: telemetryAgeMinutes,
     telemetry_id: telemetry?.id || null,
+    ...(llmRes.model_trace ? {model_trace:llmRes.model_trace} : {}),
+    ...(llmRes.fallback_reason ? {provider_fallback_reason:llmRes.fallback_reason} : {}),
   };
 
   const safetyVerdict = {

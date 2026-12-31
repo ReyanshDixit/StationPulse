@@ -57,13 +57,14 @@ if (CONFIG.MODE === 'simulation') {
 }
 if (CONFIG.DB_PATH !== ':memory:') assertOutsidePublicPath(CONFIG.DB_PATH, CONFIG.PUBLIC_DIR, 'Simulation database');
 if (!Number.isInteger(CONFIG.PORT) || CONFIG.PORT < 0 || CONFIG.PORT > 65535) throw new Error('Invalid local server port.');
-if (!['none', 'openai', 'gemini'].includes(CONFIG.LLM_PROVIDER)) throw new Error('Invalid STATIONPULSE_LLM_PROVIDER: use none, openai or gemini.');
+if (!['none', 'openai', 'gemini', 'ollama'].includes(CONFIG.LLM_PROVIDER)) throw new Error('Invalid STATIONPULSE_LLM_PROVIDER: use none, openai, gemini or ollama.');
 for (const name of ['OPENAI_API_KEY', 'GEMINI_API_KEY']) {
   if (/[^\x21-\x7e]/.test(CONFIG[name])) throw new Error(`Invalid credential format: ${name}.`);
 }
 
 export function getConfiguredProvider() {
   const provider = String(CONFIG.LLM_PROVIDER || 'none').toLowerCase();
+  if (provider === 'ollama' && CONFIG.MODE === 'simulation') return 'ollama';
   if (provider === 'openai' && CONFIG.OPENAI_API_KEY) return 'openai';
   if (provider === 'gemini' && CONFIG.GEMINI_API_KEY) return 'gemini';
   return 'none';

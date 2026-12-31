@@ -220,6 +220,7 @@ export async function runTriageOrchestration(
     actorName: safetyResult.safetyLock ? 'Safety Gate' : actorName,
     payload: {
       engine: triage.engine,
+      ...(triage.output.model_trace ? { model_advisory:triage.output.model_trace } : {}),
       confidence: triage.output.confidence,
       recommended_checks: safetyResult.safetyLock ? [] : triage.output.recommended_check_ids,
       safety_flags: safetyResult.flags.map((f) => f.code),

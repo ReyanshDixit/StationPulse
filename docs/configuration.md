@@ -42,7 +42,7 @@ Inherited process environment variables take precedence over entries in the sele
 | `HOST` | `127.0.0.1` | Local-only address. `localhost`, `127.0.0.1`, and `::1` are permitted; public binds are rejected. |
 | `PORT` | `3000` | Integer 0–65535. Zero selects an ephemeral port; use the printed URL. |
 | `STATIONPULSE_DB_PATH` | Blank | Uses `data/stationpulse.db` when unset. For explicit testing, choose a fresh writable path, not a real organizational database. The demo command requires disk storage. Organization mode requires an explicit private dedicated database path. |
-| `STATIONPULSE_LLM_PROVIDER` | `none` | Only `none`, `openai`, and `gemini`; normalized to lowercase. A selected provider with no matching key falls back to the local deterministic implementation. Organization rehearsal requires `none` and both keys blank. |
+| `STATIONPULSE_LLM_PROVIDER` | `none` | Only `none`, `openai`, `gemini`, and `ollama`; normalized to lowercase. A hosted provider with no matching key falls back to the local deterministic implementation; Ollama requires no key. Organization rehearsal requires `none` and both keys blank. |
 | `OPENAI_API_KEY` | Blank | Optional server-only OpenAI credential. Never put it in a browser field or source file. |
 | `GEMINI_API_KEY` | Blank | Optional server-only Gemini credential. Never put it in a browser field or source file. |
 | `STATIONPULSE_LLM_TIMEOUT_MS` | `6000` | Positive safe integer in milliseconds; adapter enforces its 15,000 ms upper bound. |
@@ -64,11 +64,11 @@ curl -fsS http://127.0.0.1:3000/api/ready
 curl -fsS http://127.0.0.1:3000/api/audit/verify
 ```
 
-Change the port to the printed value if required. The health response reports the same configured engine used by the adapter: `deterministic-fallback`, `llm-openai` or `llm-gemini`. The effective engine indicates which path is configured, not whether an external API accepts the key. Readiness requires a populated simulation database and valid hash chain plus semantic audit history.
+Change the port to the printed value if required. The health response reports the same configured engine used by the adapter: `deterministic-fallback`, `llm-openai`, `llm-gemini`, or `llm-ollama`. The effective engine indicates which path is configured, not whether the model service is available or a particular advisory was validated. Readiness requires a populated simulation database and valid hash chain plus semantic audit history.
 
 ## Offline demo on a separately configured server
 
-If a matching provider key is configured and the engine is external, the guided workflow is disabled. The backend rejects explicit offline demo activation with HTTP 409 `DEMO_REQUIRES_OFFLINE`; the configured provider is not silently disabled, the database is not rotated and no provider request is made by that activation.
+If any model engine is configured, including local Ollama, the guided offline workflow is disabled. The backend rejects explicit offline demo activation with HTTP 409 `DEMO_REQUIRES_OFFLINE`; the configured provider is not silently disabled, the database is not rotated and no provider request is made by that activation.
 
 For a separate offline process while the configured server remains open, choose an unused loopback port:
 
@@ -80,7 +80,7 @@ PORT=3001 npm run demo:configured
 
 Both demo commands force the provider to `none` and clear both provider keys in their own process before serving. They create a new retained database generation and do not overwrite the configured database. Ordinary **New simulation** is a separate existing reset action and does not change an ordinary server's provider configuration. The **Start fresh demo** request adds an exact Boolean `offline_demo: true` field to the existing Operations confirmation; all other reset, admission, idempotency, audit and generation checks still apply.
 
-A configured provider can incur network use and charges during normal advisory operations. The optional adapter accepts only bounded structured rankings over locally validated synthetic cause candidates. Its output cannot authorize equipment actions or override the deterministic gates. Live provider behavior is not certified by the demo or preflight. Do not upload private data or configure live keys for test runs.
+Hosted providers can incur network use and charges during normal advisory operations. Hosted adapters accept only bounded structured rankings over locally validated synthetic cause candidates. Optional local Ollama selects one bounded evidence tool and prioritizes existing causes and approved checks. See [local model advisory](local-model-advisory.md). Its output cannot authorize equipment actions or override the deterministic gates. Live provider behavior is not certified by the demo or preflight. Do not upload private data or configure live keys for test runs.
 
 ## Authenticated organizational rehearsal
 

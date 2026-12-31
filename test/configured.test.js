@@ -232,3 +232,16 @@ test('configuration with nonblank provider credentials rejects shared permission
   const privateFile = run(fixture);
   assert.equal(privateFile.status, 0); assertNoDisclosure(privateFile);
 });
+
+test('local model configuration preflights without credentials, network or database access',t=>{
+  const { fixture, database } = workspace(t);
+  fs.writeFileSync(fixture,`STATIONPULSE_DB_PATH=${database}\nSTATIONPULSE_LLM_PROVIDER=OLLAMA\n`,{mode:0o600});
+  const result=run(fixture);
+  assert.equal(result.status,0);
+  const info=JSON.parse(result.stdout);
+  assert.equal(info.configured_provider,'ollama');
+  assert.equal(info.effective_engine,'llm-ollama');
+  assert.equal(info.credential_status,'not-required');
+  assert.equal(info.provider_network_test,'not-run');
+  assert.equal(fs.existsSync(database),false);
+});
