@@ -594,7 +594,7 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
 }
 
 const readyCache=new WeakMap();
-export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore, auth, origin, requestId } = {}) {
+export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore, auth, oidc, origin, requestId } = {}) {
   const method = (req.method || 'GET').toUpperCase();
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
@@ -609,6 +609,17 @@ export async function handleApiRequest(req, res, { db, url, rotateGeneration, id
     }
     if(pathname==='/api/auth/session'&&method==='GET')return sendOk(res,auth?auth.session(req):{mode:'demo',authenticated:false,user:null});
     if(auth&&method==='POST'&&(!origin||req.headers.origin!==origin)){drainRejected(req);throw createHttpError(403,'ORIGIN_DENIED');}
+    if(auth&&oidc&&method==='GET'&&pathname==='/api/auth/oidc/start'){
+      const {location,state}=await oidc.start();
+      res.writeHead(302,{Location:location,'Set-Cookie':`stationpulse_oidc_state=${state}; Path=/api/auth/oidc; HttpOnly; SameSite=Lax; Max-Age=300${isDeployedMode()?'; Secure':''}`});
+      return res.end();
+    }
+    if(auth&&oidc&&method==='GET'&&pathname==='/api/auth/oidc/callback'){
+      const cookieState=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('stationpulse_oidc_state='))?.slice(24);
+      if(!cookieState||cookieState!==url.searchParams.get('state'))throw createHttpError(401,'OIDC_DENIED');
+      try{const user=await oidc.callback({code:url.searchParams.get('code'),state:url.searchParams.get('state')});const result=auth.issueSession(req,res,user);const sessionCookie=res.getHeader('Set-Cookie');res.setHeader('Set-Cookie',[sessionCookie,'stationpulse_oidc_state=; Path=/api/auth/oidc; HttpOnly; SameSite=Lax; Max-Age=0']);return sendOk(res,result);}
+      catch{throw createHttpError(401,'OIDC_DENIED');}
+    }
     if(auth&&method==='POST'&&pathname==='/api/auth/login')return sendOk(res,await auth.login(req,res,await readJsonBody(req)));
     if(auth&&method==='POST'&&pathname==='/api/auth/logout'){
       const body=await readJsonBody(req);

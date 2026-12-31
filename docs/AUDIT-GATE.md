@@ -44,7 +44,11 @@ was published, deployed, or submitted.
 - Production capacity/SLA (local load observation in
   `docs/load-evidence.json` only), distributed deployment, disaster
   recovery, live public deployment.
-- SSO/MFA, tenant isolation, custody anchoring, equipment certification.
+- Vendor IdP interop and identity lifecycle (OIDC code+PKCE and
+  tenant registry + per-tenant DB separation verified in tests; OIDC
+  verified against a local mock IdP in
+  `test/oidc-tenancy.test.js`; MFA performed by the IdP, enforced via
+  amr), custody anchoring, equipment certification.
 - Database-file writer in unkeyed mode; keyed mode (required deployed)
   HMACs verification/audit rows and anchors the audit head externally,
   so forged history fails closed without the key file.

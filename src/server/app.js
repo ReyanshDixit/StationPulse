@@ -131,7 +131,7 @@ function handleOptions(req, res, origin) {
   res.end();
 }
 
-export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerationChange, auth = null, logger = (line) => console.log(line) } = {}) {
+export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerationChange, auth = null, oidc = null, logger = (line) => console.log(line) } = {}) {
   if (!db) throw new Error('createApp requires a valid SQLite database instance ({ db }).');
   if ((CONFIG.MODE === 'organization' || process.env.STATIONPULSE_MODE === 'organization') && !auth) throw new Error('Organization mode requires organization authentication.');
   if(auth)auth.verifyPublicRoot(publicDir);
@@ -202,7 +202,7 @@ export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerat
         }
         const captured = generation.current();
         Promise.resolve().then(() => handleApiRequest(req, res, {
-          db: captured, url, requestId, idempotencyStore, auth, origin,
+          db: captured, url, requestId, idempotencyStore, auth, oidc, origin,
           rotateGeneration: () => generation.rotate(captured, admission.snapshot().active_total),
         })).catch((err) => responseError(res, err)).finally(() => {
           release();
