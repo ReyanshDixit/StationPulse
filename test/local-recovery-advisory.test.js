@@ -177,3 +177,145 @@ for (const phase of [1,2]) {
     assert.equal(verifyAuditHistory(db).valid,true);
   });
 }
+
+test('adaptive loop requests a second different scoped read and cites its audited invocation',async t=>{
+  const db=setup(t);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const ctx=request(url,init);
+    calls++;
+    if(calls===1) return reply({tool_index:0});
+    if(calls===2){
+      assert.equal(ctx.evidence_ref,'E1');
+      assert.deepEqual(ctx.tools,LOCAL_RECOVERY_TOOLS);
+      assert.deepEqual(ctx.actions,['finalize','request_more_evidence']);
+      return reply({action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:1});
+    }
+    assert.deepEqual(ctx.evidence_steps.map(step=>[step.ref,step.tool]),[['E1','read_station_telemetry'],['E2','get_approved_checks']]);
+    assert.ok(ctx.evidence_steps[1].evidence.check_ids.every(id=>ctx.check_options.includes(id)));
+    return reply({cause_index:1,check_index:1,evidence_ref:'E2'});
+  });
+  const result=await createIncident(db,report());
+  assert.equal(calls,3);
+  assert.equal(result.incident.state,'GUIDED_CHECKS');
+  assert.equal(result.orchestration.engine,'llm-ollama-advisory');
+  const bundle=assertNoAuthority(db,result.incident);
+  const triage=bundle.agent_runs.find(run=>run.stream==='triage');
+  const trace=triage.structured_output.model_trace;
+  assert.equal(trace.model_calls,3);
+  assert.equal(trace.evidence_ref,'E2');
+  assert.equal(trace.evidence_tool,'get_approved_checks');
+  assert.deepEqual(trace.evidence_steps.map(step=>[step.ref,step.tool]),[['E1','read_station_telemetry'],['E2','get_approved_checks']]);
+  assert.equal(new Set(trace.evidence_steps.map(step=>step.invocation_id)).size,2);
+  for(const step of trace.evidence_steps){
+    const log=bundle.tool_invocations.find(entry=>entry.id===step.invocation_id);
+    assert.equal(log.tool_name,step.tool);
+    assert.equal(log.validation_ok,true);
+    assert.equal(log.agent_run_id,triage.id);
+  }
+  assert.equal(trace.evidence_invocation_id,trace.evidence_steps[1].invocation_id);
+  assert.deepEqual(bundle.audit_events.find(event=>event.payload?.model_advisory)?.payload.model_advisory,trace);
+  assert.deepEqual(new Set(bundle.incident.recommended_check_ids),new Set(['CHK_LED_STATUS','CHK_VISUAL_CABLE_DEBRIS','CHK_RESEAT_CONNECTOR_OFF','CHK_TRY_KNOWN_GOOD_PACK']));
+});
+
+test('adaptive finalize on first evidence keeps two calls and one cited step',async t=>{
+  const db=setup(t);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    request(url,init);
+    return reply(++calls===1?{tool_index:2}:{action_index:0,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:2});
+  });
+  const result=await createIncident(db,report());
+  assert.equal(calls,2);
+  const bundle=assertNoAuthority(db,result.incident);
+  const trace=bundle.agent_runs.find(run=>run.stream==='triage').structured_output.model_trace;
+  assert.equal(trace.model_calls,2);
+  assert.equal(trace.evidence_steps.length,1);
+  assert.equal(trace.evidence_tool,'find_driver_alternatives');
+});
+
+for(const [name,proposals,reason] of [
+  ['duplicate second tool',[{tool_index:0},{action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:0}],'PROVIDER_PROPOSAL_INVALID'],
+  ['unknown second tool index',[{tool_index:0},{action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:3}],'PROVIDER_PROPOSAL_INVALID'],
+  ['model-supplied second tool name and arguments',[{tool_index:0},{action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:1,tool:'update_bay_availability',args:{station_id:'STN-NCR-02'}}],'PROVIDER_PROPOSAL_INVALID'],
+  ['third evidence request',[{tool_index:0},{action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:1},{cause_index:0,check_index:0,evidence_ref:'E2',next_tool_index:2}],'PROVIDER_PROPOSAL_INVALID'],
+  ['fabricated second citation',[{tool_index:0},{action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:1},{cause_index:0,check_index:0,evidence_ref:'E3'}],'PROVIDER_PROPOSAL_INVALID'],
+  ['freeform unsafe advice on finalize',[{tool_index:0},{action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:1},{cause_index:0,check_index:0,evidence_ref:'E2',instructions:'FIXTURE_UNSAFE_TEXT'}],'PROVIDER_PROPOSAL_INVALID'],
+]) {
+  test('adaptive loop rejects '+name+' and falls back without authority',async t=>{
+    const db=setup(t);
+    let calls=0;
+    t.mock.method(globalThis,'fetch',async(url,init)=>{request(url,init);return reply(proposals[calls++]);});
+    const result=await createIncident(db,report());
+    assert.equal(calls,proposals.length);
+    assert.equal(result.incident.state,'GUIDED_CHECKS');
+    assert.equal(result.orchestration.engine,'deterministic-fallback');
+    const bundle=assertNoAuthority(db,result.incident);
+    const triage=bundle.agent_runs.find(run=>run.stream==='triage');
+    assert.equal(triage.structured_output.model_trace,undefined);
+    assert.equal(triage.structured_output.provider_fallback_reason,reason);
+    assert.doesNotMatch(JSON.stringify(triage),/FIXTURE_UNSAFE_TEXT/);
+  });
+}
+
+test('adaptive loop budget exhaustion on third call falls back within shared deadline',async t=>{
+  const db=setup(t,{timeout:30});
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    request(url,init);
+    calls++;
+    if(calls===1) return reply({tool_index:0});
+    if(calls===2) return reply({action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:1});
+    return new Promise(()=>{});
+  });
+  const result=await createIncident(db,report());
+  assert.equal(calls,3);
+  assert.equal(result.incident.state,'GUIDED_CHECKS');
+  assert.equal(result.orchestration.engine,'deterministic-fallback');
+  const bundle=assertNoAuthority(db,result.incident);
+  const triage=bundle.agent_runs.find(run=>run.stream==='triage');
+  assert.equal(triage.structured_output.model_trace,undefined);
+  assert.equal(triage.structured_output.provider_fallback_reason,'PROVIDER_TIMEOUT');
+});
+
+for(const phase of [2,3]) {
+  test('adaptive advice is discarded when scoped telemetry changes during model call '+phase,async t=>{
+    const db=setup(t);
+    let calls=0;
+    t.mock.method(globalThis,'fetch',async(url,init)=>{
+      request(url,init);
+      calls++;
+      if(calls===phase) db.prepare(`INSERT INTO telemetry_snapshots(id,station_id,bay_code,mains_voltage_v,mains_frequency_hz,output_voltage_v,output_current_a,ambient_temp_c,pack_temp_c,error_code,network_status,observed_at,is_simulated) VALUES('tel_adaptive_stale','STN-NCR-04','B1',230,50,58,14,29,51,NULL,'CONNECTED',?,1)`).run(new Date().toISOString());
+      if(calls===1) return reply({tool_index:0});
+      if(calls===2) return reply({action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:1});
+      return reply({cause_index:0,check_index:0,evidence_ref:'E2'});
+    });
+    const result=await createIncident(db,report());
+    assert.equal(result.incident.state,'ESCALATED');
+    assert.equal(result.incident.safety_locked,true);
+    assert.equal(result.orchestration.engine,'deterministic-fallback');
+    const run=db.prepare("SELECT * FROM agent_runs WHERE incident_id=? AND stream='triage' ORDER BY rowid").get(result.incident.id);
+    assert.deepEqual(JSON.parse(run.structured_output_json),{});
+    assert.equal(db.prepare("SELECT status FROM bays WHERE station_id='STN-NCR-04' AND bay_code='B1'").get().status,'LOCKED_SAFETY');
+    assert.equal(verifyAuditChain(db).valid,true);
+    assert.equal(verifyAuditHistory(db).valid,true);
+  });
+}
+
+test('Ops view shows both adaptive evidence steps and cited invocation',async t=>{
+  const db=setup(t);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>reply(++calls===1?{tool_index:0}:calls===2?{action_index:1,cause_index:0,check_index:0,evidence_ref:'E1',next_tool_index:2}:{cause_index:1,check_index:2,evidence_ref:'E2'}));
+  const result=await createIncident(db,report());
+  const bundle=getIncidentBundle(db,result.incident.id);
+  const trace=bundle.agent_runs.find(run=>run.stream==='triage').structured_output.model_trace;
+  t.mock.method(api,'getIncident',async()=>bundle);
+  const root={innerHTML:'',classList:{add(){},remove(){}},querySelector(){return null;},querySelectorAll(){return[];}};
+  await renderIncidentDetailView(root,result.incident.id,{lastRole:'ops',isCurrent:()=>true,refreshAuditBadge(){},navigateRole(){}});
+  for(const step of trace.evidence_steps){
+    assert.ok(root.innerHTML.includes(step.tool),step.tool);
+    assert.ok(root.innerHTML.includes(step.invocation_id),step.invocation_id);
+  }
+  assert.match(root.innerHTML,/Cited evidence/);
+  assert.match(root.innerHTML,/deterministic safety gates and human review remain authoritative/);
+});
