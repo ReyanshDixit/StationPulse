@@ -415,6 +415,11 @@ export async function renderOpsView(container, ctx) {
       })
       .join('');
 
+    const auditValue = (value, short, label) => {
+      if (!value) return '—';
+      const full = String(value);
+      return full === short ? escapeHtml(full) : `<details class="audit-disclosure"><summary class="audit-hash mono" aria-label="${escapeHtml(label + ': ' + short)}">${escapeHtml(short)}</summary><code class="audit-full">${escapeHtml(full)}</code></details>`;
+    };
     const incidentCodeById = new Map(allIncidents.map((i) => [i.id, i.code]));
     const auditRows = (Array.isArray(auditEvents) ? auditEvents : [])
       .slice(0, 25)
@@ -424,16 +429,16 @@ export async function renderOpsView(container, ctx) {
           return `
         <tr>
           <td class="mono muted">#${escapeHtml(ev.seq)}</td>
-          <td><span class="mono text-xs">${escapeHtml(ev.event_type)}</span></td>
-          <td class="mono text-xs">${ev.from_state || ev.to_state ? `${escapeHtml(ev.from_state || '∅')} → ${escapeHtml(ev.to_state || '∅')}` : '—'}</td>
+          <td class="audit-event"><span class="mono text-xs">${escapeHtml(ev.event_type)}</span></td>
+          <td class="audit-transition mono text-xs">${ev.from_state || ev.to_state ? `${escapeHtml(ev.from_state || '∅')} → ${escapeHtml(ev.to_state || '∅')}` : '—'}</td>
           <td>
-            <div class="text-sm fw-600">${escapeHtml(ev.actor_name)}</div>
+            <div class="audit-actor text-sm fw-600">${escapeHtml(ev.actor_name)}</div>
             <div class="text-xs muted">${escapeHtml(ev.actor_role)}</div>
           </td>
-          <td class="mono text-xs">${ev.incident_id ? `<span title="${escapeHtml(ev.incident_id)}">${escapeHtml(incLabel)}</span>` : '—'}</td>
-          <td class="hash-trunc" title="${escapeHtml(ev.prev_hash)}">${escapeHtml(truncHash(ev.prev_hash, 9))}</td>
-          <td class="hash-trunc" title="${escapeHtml(ev.event_hash)}">${escapeHtml(truncHash(ev.event_hash, 9))}</td>
-          <td class="text-xs muted mono">${escapeHtml(formatDateTime(ev.created_at))}</td>
+          <td class="audit-incident mono text-xs">${ev.incident_id ? auditValue(ev.incident_id, String(incLabel), `Full incident identifier for audit event ${ev.seq}`) : '—'}</td>
+          <td class="audit-hash">${auditValue(ev.prev_hash, truncHash(ev.prev_hash, 12), `Previous hash for audit event ${ev.seq}`)}</td>
+          <td class="audit-hash">${auditValue(ev.event_hash, truncHash(ev.event_hash, 12), `Event hash for audit event ${ev.seq}`)}</td>
+          <td class="audit-time text-xs muted mono">${escapeHtml(formatDateTime(ev.created_at))}</td>
         </tr>
       `;
         }
@@ -511,23 +516,23 @@ export async function renderOpsView(container, ctx) {
             auditVerifyResult
               ? `<div class="panel-body banner ${auditVerifyResult.valid ? 'banner--emerald' : 'banner--danger'}">
                   <strong>${auditVerifyResult.valid ? 'Verified intact:' : 'Verification failed:'}</strong>
-                  ${auditVerifyResult.valid ? `All ${escapeHtml(auditVerifyResult.total_events)} events pass integrity and semantic-history checks. Head: <span class="mono">${escapeHtml(truncHash(auditVerifyResult.head_hash, 18))}</span>` : escapeHtml(auditVerifyResult.reason || 'Hash mismatch')}
+                  ${auditVerifyResult.valid ? `All ${escapeHtml(auditVerifyResult.total_events)} events pass integrity and semantic-history checks. Head: ${auditValue(auditVerifyResult.head_hash, truncHash(auditVerifyResult.head_hash, 18), 'Full audit head hash')}` : escapeHtml(auditVerifyResult.reason || 'Hash mismatch')}
                 </div>`
               : ''
           }
           <div class="panel-body panel-body--flush">
-            <div class="table-wrap" role="region" aria-label="Audit events" tabindex="0">
-              <table class="data-table">
+            <div class="table-wrap audit-scroll" role="region" aria-label="Audit events" tabindex="0">
+              <table class="data-table audit-table">
                 <thead>
                   <tr>
-                    <th>Seq</th>
-                    <th>Event Type</th>
-                    <th>Transition</th>
-                    <th>Actor</th>
-                    <th>Incident</th>
-                    <th>Prev Hash</th>
-                    <th>Event Hash</th>
-                    <th>Time</th>
+                    <th scope="col">Seq</th>
+                    <th scope="col">Event Type</th>
+                    <th scope="col">Transition</th>
+                    <th scope="col">Actor</th>
+                    <th scope="col">Incident</th>
+                    <th scope="col">Prev Hash</th>
+                    <th scope="col">Event Hash</th>
+                    <th scope="col">Time</th>
                   </tr>
                 </thead>
                 <tbody>${auditRows || '<tr><td colspan="8"><div class="empty-state">No audit events recorded yet.</div></td></tr>'}</tbody>

@@ -6,6 +6,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: 'Source Code Pro';
+  src: url('/fonts/source-code-pro.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
 :root {
   --canvas: #F5F6F7;
   --surface: #FFFFFF;
@@ -31,7 +39,7 @@
   --scrim: color-mix(in srgb, var(--ink) 42%, transparent);
 
   --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-mono: 'Source Code Pro', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --text-body: 14px;
   --text-table: 13px;
   --text-meta: 12px;
@@ -51,6 +59,7 @@
   --shadow-sm: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
   --shadow-md: 0 12px 32px color-mix(in srgb, var(--ink) 16%, transparent), var(--shadow-sm);
 
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   --icon-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8l3 3 7-7' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   --icon-alert: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 2l6.5 11H1.5L8 2zM8 6v3m0 2v.1' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   --icon-error: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.5' fill='none' stroke='black' stroke-width='1.5'/%3E%3Cpath d='M5.5 5.5l5 5m0-5l-5 5' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
@@ -1913,4 +1922,48 @@ table.data-table tbody td { font-size: var(--text-table); }
 .severity-label::after { order: -1; width: 12px; height: 12px; flex-basis: 12px; }
 @media (max-width: 600px) {
   .bay-row { grid-template-columns: repeat(auto-fit, minmax(min(76px, 100%), 1fr)); }
+}
+
+.btn, .role-tab, .track-tab, .toast__close, .incident-open { border-radius: var(--radius-primary); }
+button:not(:disabled):focus:not(:focus-visible), .select:focus:not(:focus-visible) { outline: none; box-shadow: none; }
+button:focus-visible, .select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.app-main:focus-visible { outline: none; }
+.app-main:focus-visible .page-title { text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.btn:not(.btn--primary):not(.btn--danger):not(.btn--danger-outline):not(.btn--info-outline):not(:disabled) { color: var(--ink); }
+.btn:not(.btn--primary):not(.btn--danger):not(.btn--danger-outline):not(.btn--info-outline):not(:disabled):hover { background: var(--surface-subtle); }
+.btn--danger-outline:not(:disabled) { color: var(--danger); }
+.select, #ops-state-filter, #ops-sim-tel-form .select { appearance: none; background-color: var(--surface); background-image: var(--select-chevron); background-position: right 14px center; background-size: 16px 16px; background-repeat: no-repeat; padding-inline-start: var(--space-3); padding-inline-end: 40px; border-radius: var(--radius-primary); min-height: 40px; max-width: 100%; }
+.select:disabled { background-color: var(--surface-subtle); }
+.select:focus:not(:focus-visible) { border-color: var(--ink-muted); }
+@media (forced-colors: active) {
+  .select, #ops-state-filter, #ops-sim-tel-form .select { appearance: auto; background-image: none; padding-inline-end: var(--space-3); }
+}
+.input.mono, textarea.mono, .station-card__id, .bay-tile__code, .hash-trunc, .audit-hash, .track-record code, .check-item .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.kpi-value, .alt-stat__val, .metric-box__value, .ready-pack strong { font-family: var(--font-sans); font-variant-numeric: tabular-nums; }
+.bay-tile, .bay-tile--AVAILABLE, .bay-tile--CHARGING, .bay-tile--DEGRADED, .bay-tile--UNAVAILABLE, .bay-tile--LOCKED_SAFETY { background: var(--surface-subtle); border: 1px solid var(--border-strong); }
+.bay-tile--LOCKED_SAFETY .bay-tile__code, .bay-tile__code { color: var(--ink); }
+.incident-row, .incident-row--low, .incident-row--medium, .incident-row--high, .incident-row--critical, .incident-row.is-locked { border-left: 0; }
+.incident-row--critical .incident-main strong, .incident-row.is-locked .incident-main strong { font-weight: 700; color: var(--ink); }
+.handoff-card--p1, .handoff-card--p2, .handoff-card--p3, .alt-card--recommended, .alt-card--stale, .panel--danger, .banner--danger { border-left: 1px solid var(--border); }
+.badge--danger { background: var(--surface); color: var(--danger); border-color: var(--border); }
+.badge--danger::before { background: var(--danger); }
+.alt-card--recommended { border-color: var(--border-strong); }
+.alt-stat__val, .metric-box__value { color: var(--ink); }
+.audit-scroll { overflow-x: auto; max-width: 100%; }
+.audit-table { width: max-content; min-width: 100%; }
+.audit-table .audit-event, .audit-table .audit-transition, .audit-table .audit-time { white-space: nowrap; }
+.audit-table td, .audit-table th { vertical-align: top; }
+.audit-table .audit-actor { min-width: 150px; white-space: nowrap; overflow-wrap: normal; }
+.audit-table .audit-actor > :first-child { white-space: nowrap; }
+.audit-table .audit-hash { min-width: 150px; overflow-wrap: anywhere; }
+.audit-table .audit-hash summary { color: var(--accent); cursor: pointer; white-space: nowrap; }
+.audit-disclosure { max-width: 100%; }
+.audit-disclosure > summary { color: var(--accent); cursor: pointer; }
+.audit-disclosure > .audit-full { display: block; max-width: min(260px, 100%); white-space: normal; overflow-wrap: anywhere; margin-top: var(--space-2); }
+.audit-disclosure:not([open]) > .audit-full { display: none; }
+.panel-body.banner:has(.audit-disclosure) { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .select, #ops-state-filter, #ops-sim-tel-form .select { padding-inline-end: 40px; }
+  .inline-toolbar { width: 100%; }
+  .inline-toolbar .select { flex: 1 1 130px; min-width: 0; }
 }
