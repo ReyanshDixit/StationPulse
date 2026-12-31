@@ -5,7 +5,7 @@ import { parseEnv } from 'node:util';
 import { assertOutsidePublicPath } from '../src/shared/local-path-policy.js';
 
 const allowed = new Set([
-  'HOST', 'PORT', 'STATIONPULSE_DB_PATH', 'STATIONPULSE_MODE', 'STATIONPULSE_DEMO_MODE', 'STATIONPULSE_AUTH_FILE', 'STATIONPULSE_LLM_PROVIDER', 'OPENAI_API_KEY', 'GEMINI_API_KEY',
+  'HOST', 'PORT', 'STATIONPULSE_DB_PATH', 'STATIONPULSE_MODE', 'STATIONPULSE_DEMO_MODE', 'STATIONPULSE_DEPLOYED_MODE', 'STATIONPULSE_PUBLIC_HOST', 'STATIONPULSE_DEPLOYMENT_APPROVED_BY', 'STATIONPULSE_DEPLOYMENT_APPROVED_AT', 'STATIONPULSE_DEPLOYMENT_APPROVED_FOR', 'STATIONPULSE_AUTH_FILE', 'STATIONPULSE_LLM_PROVIDER', 'OPENAI_API_KEY', 'GEMINI_API_KEY',
   'STATIONPULSE_LLM_TIMEOUT_MS', 'MAX_TELEMETRY_AGE_MS', 'MAX_VERIFICATION_CHECK_AGE_MS', 'DUPLICATE_REPORT_WINDOW_MS',
 ]);
 const limit = 65536;
@@ -72,7 +72,7 @@ if (!['check', 'start', 'demo', 'organization'].includes(action) || rest.length 
     }
     const { CONFIG, getConfiguredProvider, getConfiguredEngineName } = await import('../src/config.js');
     const { loopbackBindHost } = await import('../src/server/perimeter.js');
-    const host = loopbackBindHost(CONFIG.HOST);
+    const host = loopbackBindHost(CONFIG.HOST, { deployed: CONFIG.DEPLOYED_MODE });
     if (action === 'organization' && (!filename || CONFIG.MODE !== 'organization')) throw new Error('Organization startup requires --config-file and STATIONPULSE_MODE=organization.');
     if (action === 'start' && CONFIG.MODE === 'organization') throw new Error('Organization startup requires npm run organization:start with the explicit configuration.');
     let storageStatus;
@@ -104,7 +104,7 @@ if (!['check', 'start', 'demo', 'organization'].includes(action) || rest.length 
       await import('../src/server/index.js');
     }
   } catch (error) {
-    const known = /^(?:Configuration file |Simulation database |Invalid, duplicate |Invalid configuration value |Invalid positive integer configuration: |Invalid local server port\.|Invalid STATIONPULSE_MODE: |Invalid organization account file\.|Organization |Invalid STATIONPULSE_LLM_PROVIDER: |Invalid credential format: |StationPulse must bind to )/.test(error?.message || '');
+    const known = /^(?:Configuration file |Simulation database |Invalid, duplicate |Invalid configuration value |Invalid positive integer configuration: |Invalid local server port\.|Invalid STATIONPULSE_MODE: |Invalid STATIONPULSE_DEMO_MODE: |Invalid STATIONPULSE_DEPLOYED_MODE: |Deployed mode |Demo mode |Invalid organization account file\.|Organization |Invalid STATIONPULSE_LLM_PROVIDER: |Invalid credential format: |StationPulse must bind to )/.test(error?.message || '');
     console.error(known ? error.message : 'Configuration or startup failed. Check the local setup and database ownership; no configuration values were logged.');
     process.exitCode = 1;
   }

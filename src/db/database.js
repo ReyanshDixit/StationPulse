@@ -188,6 +188,7 @@ export function setDb(db) {
 
 export function closeDb() {
   if (singletonDb) {
+    try { singletonDb.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
     singletonDb.close();
     singletonDb = null;
   }

@@ -11,6 +11,11 @@ export const CONFIG = {
   ROOT_DIR,
   MODE: process.env.STATIONPULSE_MODE || 'simulation',
   DEMO_MODE: process.env.STATIONPULSE_DEMO_MODE === 'true',
+  DEPLOYED_MODE: process.env.STATIONPULSE_DEPLOYED_MODE === 'true',
+  PUBLIC_HOST: (process.env.STATIONPULSE_PUBLIC_HOST || '').toLowerCase(),
+  DEPLOYMENT_APPROVED_BY: process.env.STATIONPULSE_DEPLOYMENT_APPROVED_BY || '',
+  DEPLOYMENT_APPROVED_AT: process.env.STATIONPULSE_DEPLOYMENT_APPROVED_AT || '',
+  DEPLOYMENT_APPROVED_FOR: (process.env.STATIONPULSE_DEPLOYMENT_APPROVED_FOR || '').toLowerCase(),
   AUTH_FILE: process.env.STATIONPULSE_AUTH_FILE || '',
   PUBLIC_DIR: path.join(ROOT_DIR, 'public'),
   DB_PATH: process.env.STATIONPULSE_DB_PATH || path.join(ROOT_DIR, 'data', 'stationpulse.db'),
@@ -50,6 +55,14 @@ for (const name of ["MAX_TELEMETRY_AGE_MS", "MAX_VERIFICATION_CHECK_AGE_MS", "DU
 if (!['simulation', 'organization'].includes(CONFIG.MODE)) throw new Error('Invalid STATIONPULSE_MODE: use simulation or organization.');
 if (process.env.STATIONPULSE_DEMO_MODE !== undefined && !['true', 'false'].includes(process.env.STATIONPULSE_DEMO_MODE)) throw new Error('Invalid STATIONPULSE_DEMO_MODE: use true or false.');
 if (CONFIG.MODE === 'organization' && CONFIG.DEMO_MODE) throw new Error('Demo mode cannot be enabled in organization mode.');
+if (process.env.STATIONPULSE_DEPLOYED_MODE !== undefined && !['true', 'false'].includes(process.env.STATIONPULSE_DEPLOYED_MODE)) throw new Error('Invalid STATIONPULSE_DEPLOYED_MODE: use true or false.');
+if (CONFIG.DEPLOYED_MODE) {
+  if (CONFIG.MODE !== 'organization') throw new Error('Deployed mode requires organization mode.');
+  if (CONFIG.DEMO_MODE) throw new Error('Deployed mode cannot be enabled with demo mode.');
+  if (String(CONFIG.LLM_PROVIDER || 'none').toLowerCase() !== 'none') throw new Error('Deployed mode requires the offline provider.');
+  if (!CONFIG.DEPLOYMENT_APPROVED_BY.trim() || !Number.isFinite(Date.parse(CONFIG.DEPLOYMENT_APPROVED_AT)) || Date.parse(CONFIG.DEPLOYMENT_APPROVED_AT) > Date.now() || Date.now() - Date.parse(CONFIG.DEPLOYMENT_APPROVED_AT) > 90*24*60*60*1000 || CONFIG.DEPLOYMENT_APPROVED_FOR !== CONFIG.PUBLIC_HOST) throw new Error('Deployed mode requires recorded deployment approval.');
+  if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(CONFIG.PUBLIC_HOST) || CONFIG.PUBLIC_HOST.includes('..') || CONFIG.PUBLIC_HOST === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(CONFIG.PUBLIC_HOST)) throw new Error('Deployed mode requires a valid public host allowlist entry.');
+}
 if (CONFIG.MODE === 'simulation') {
   if (CONFIG.AUTH_FILE) throw new Error('Organization account file requires explicit organization mode.');
   assertSimulationStorage(CONFIG.DB_PATH);
@@ -80,4 +93,8 @@ export function getConfiguredEngineName() {
 
 export function isDemoMode() {
   return CONFIG.MODE === 'simulation' && CONFIG.DEMO_MODE === true && String(CONFIG.LLM_PROVIDER || 'none').toLowerCase() === 'none';
+}
+
+export function isDeployedMode() {
+  return CONFIG.DEPLOYED_MODE === true && CONFIG.MODE === 'organization' && CONFIG.DEMO_MODE !== true;
 }

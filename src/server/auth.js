@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { performance } from 'node:perf_hooks';
-import { CONFIG } from '../config.js';
+import { CONFIG, isDeployedMode } from '../config.js';
 import { assertOutsidePublicPath } from '../shared/local-path-policy.js';
 import { createHttpError } from '../services/station-service.js';
 
@@ -57,19 +58,27 @@ function cookieToken(req){
   return validToken.test(token)?token:null;
 }
 
-function setCookie(res,token,maxAge){res.setHeader('Set-Cookie',`${COOKIE}=${token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`);}
+function setCookie(res,token,maxAge){res.setHeader('Set-Cookie',`${COOKIE}=${token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${isDeployedMode()?'; Secure':''}`);}
 
 export function createOrganizationAuth({file,publicDir=CONFIG.PUBLIC_DIR,now=()=>performance.now(),logger=()=>{}}={}){
   const accounts=loadAccounts(file,publicDir);
   const sessions=new Map();
+  let sessionDb=null;
+  const store={
+    get(key){ if(sessionDb){ const row=sessionDb.prepare('SELECT username,role,expires_at_ms FROM sessions WHERE token_digest=?').get(key); return row?{user:Object.freeze({username:row.username,role:row.role}),expiresAt:row.expires_at_ms}:null; } return sessions.get(key)??null; },
+    set(key,value){ if(sessionDb){ sessionDb.prepare('INSERT OR REPLACE INTO sessions(token_digest,username,role,expires_at_ms) VALUES (?,?,?,?)').run(key,value.user.username,value.user.role,Math.round(value.expiresAt)); } else sessions.set(key,value); },
+    delete(key){ if(sessionDb) sessionDb.prepare('DELETE FROM sessions WHERE token_digest=?').run(key); else sessions.delete(key); },
+    size(){ return sessionDb?sessionDb.prepare('SELECT count(*) n FROM sessions').get().n:sessions.size; },
+    prune(time){ if(sessionDb) sessionDb.prepare('DELETE FROM sessions WHERE expires_at_ms<=?').run(Math.round(time)); else for(const [key,value] of sessions)if(value.expiresAt<=time)sessions.delete(key); },
+  };
   const dummySalt=randomBytes(16),dummyHash=randomBytes(64);
   const attempts=[];
   let active=0;
   const report=(event)=>{try{logger(JSON.stringify({event}));}catch{}};
-  function prune(){const time=now();for(const [key,value] of sessions)if(value.expiresAt<=time)sessions.delete(key);while(attempts.length&&attempts[0]+AUTH_LIMITS.loginWindowMs<=time)attempts.shift();}
-  function identify(req){prune();const token=cookieToken(req);return token?sessions.get(digest(token))?.user??null:null;}
+  function prune(){const time=now();store.prune(sessionDb?Date.now():time);while(attempts.length&&attempts[0]+AUTH_LIMITS.loginWindowMs<=time)attempts.shift();}
+  function identify(req){prune();const token=cookieToken(req);if(!token)return null;const entry=store.get(digest(token));if(!entry)return null;if(entry.expiresAt<=(sessionDb?Date.now():now())){store.delete(digest(token));return null;}const account=accounts.get(entry.user.username);if(!account||account.user.role!==entry.user.role){store.delete(digest(token));return null;}return account.user;}
   function session(req){const user=identify(req);return {mode:'organization',authenticated:Boolean(user),user};}
-  function logout(req,res){const token=cookieToken(req);if(token)sessions.delete(digest(token));setCookie(res,'',0);report('organization_logout');return {mode:'organization',authenticated:false,user:null};}
+  function logout(req,res){const token=cookieToken(req);if(token)store.delete(digest(token));setCookie(res,'',0);report('organization_logout');return {mode:'organization',authenticated:false,user:null};}
   async function login(req,res,body){
     if(!exactKeys(body,['username','password'])||typeof body.username!=='string'||typeof body.password!=='string'||Buffer.byteLength(body.username)>64||!body.password||Buffer.byteLength(body.password)>AUTH_LIMITS.passwordBytes)throw createHttpError(400,'VALIDATION_ERROR');
     prune();
@@ -84,13 +93,13 @@ export function createOrganizationAuth({file,publicDir=CONFIG.PUBLIC_DIR,now=()=
     if(res.destroyed||res.writableEnded)throw createHttpError(400,'BODY_INCOMPLETE');
     prune();
     const prior=cookieToken(req);
-    if(prior)sessions.delete(digest(prior));
-    if(sessions.size>=AUTH_LIMITS.sessions)throw createHttpError(503,'AUTH_SESSION_CAPACITY');
+    if(prior)store.delete(digest(prior));
+    if(store.size()>=AUTH_LIMITS.sessions)throw createHttpError(503,'AUTH_SESSION_CAPACITY');
     const token=randomBytes(32).toString('hex');
-    sessions.set(digest(token),{user:account.user,expiresAt:now()+AUTH_LIMITS.sessionTtlMs});
+    store.set(digest(token),{user:account.user,expiresAt:(sessionDb?Date.now():now())+AUTH_LIMITS.sessionTtlMs});
     setCookie(res,token,AUTH_LIMITS.sessionTtlMs/1000);
     report('organization_login_success');
     return {mode:'organization',authenticated:true,user:account.user};
   }
-  return Object.freeze({identify,session,login,logout,verifyPublicRoot:root=>assertOutsidePublicPath(file,root,'Organization account file'),isTechnician:username=>accounts.get(username)?.user.role==='technician',hasAccount:(username,role)=>accounts.has(username)&&(role===undefined||accounts.get(username).user.role===role),snapshot:()=>{prune();return Object.freeze({sessions:sessions.size,activeKdf:active,attempts:attempts.length});}});
+  return Object.freeze({identify,session,login,logout,verifyPublicRoot:root=>assertOutsidePublicPath(file,root,'Organization account file'),isTechnician:username=>accounts.get(username)?.user.role==='technician',hasAccount:(username,role)=>accounts.has(username)&&(role===undefined||accounts.get(username).user.role===role),snapshot:()=>{prune();return Object.freeze({sessions:store.size(),activeKdf:active,attempts:attempts.length});},attachSessionFile:file=>{sessionDb=new DatabaseSync(file);try{fs.chmodSync(file,0o600);}catch{}sessionDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS sessions (token_digest TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL, expires_at_ms INTEGER NOT NULL);');store.prune(Date.now());},closeSessions:()=>{if(sessionDb){try{sessionDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');}catch{}sessionDb.close();sessionDb=null;}}});
 }

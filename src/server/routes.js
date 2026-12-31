@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 import { performance } from 'node:perf_hooks';
-import { CONFIG, getConfiguredEngineName, isDemoMode } from '../config.js';
+import { CONFIG, getConfiguredEngineName, isDemoMode, isDeployedMode } from '../config.js';
 import { appendAuditEvent, verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
 import { containsCredentialText } from '../agent/tools.js';
 import { authorizeRead, authorizeMutation, authorizeBatteryMutation, driverStations, driverAlternatives } from './authorization.js';
@@ -541,6 +541,7 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
       return ok(result);
     }
     if (reset) {
+      if (isDeployedMode()) throw createHttpError(403, 'AUTH_FORBIDDEN');
       const offlineDemo = Object.hasOwn(body, 'offline_demo');
       if (Object.keys(body).length !== (offlineDemo ? 3 : 2) || body.actor_role !== 'ops' ||
           body.confirmation !== 'CREATE_NEW_SIMULATION' || (offlineDemo && body.offline_demo !== true) ||
@@ -587,12 +588,20 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
   }
 }
 
+const readyCache=new WeakMap();
 export async function handleApiRequest(req, res, { db, url, rotateGeneration, idempotencyStore, auth, origin, requestId } = {}) {
   const method = (req.method || 'GET').toUpperCase();
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
   ensureRequestId(res);
   try {
+    if(isDeployedMode()&&method==='GET'&&pathname==='/api/ready'){
+      let cached=readyCache.get(db);
+      if(!cached||Date.now()-cached.at>=5000){cached={at:Date.now(),status:readiness(db)};readyCache.set(db,cached);}
+      const status=cached.status;
+      if(!status.ready)throw createHttpError(503,'NOT_READY');
+      return sendOk(res,{status:'ready'});
+    }
     if(pathname==='/api/auth/session'&&method==='GET')return sendOk(res,auth?auth.session(req):{mode:'demo',authenticated:false,user:null});
     if(auth&&method==='POST'&&(!origin||req.headers.origin!==origin)){drainRejected(req);throw createHttpError(403,'ORIGIN_DENIED');}
     if(auth&&method==='POST'&&pathname==='/api/auth/login')return sendOk(res,await auth.login(req,res,await readJsonBody(req)));

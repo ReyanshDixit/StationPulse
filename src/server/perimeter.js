@@ -21,7 +21,7 @@ export function perimeterError(statusCode, code, message) {
   return Object.assign(new Error(message), { statusCode, code, perimeterSafe: true });
 }
 
-export function loopbackBindHost(host) {
+export function loopbackBindHost(host, { deployed = false } = {}) {
   const value = String(host).toLowerCase();
   if (value === 'localhost' || value === '127.0.0.1') return '127.0.0.1';
   if (value === '::1') return '::1';
@@ -33,7 +33,50 @@ function isLoopbackPeer(address) {
     /^::ffff:127(?:\.\d{1,3}){3}$/i.test(address || '');
 }
 
-export function validateLocalRequest(req) {
+export function validateLocalRequest(req, { deployed = false, publicHost = '' } = {}) {
+  if (deployed) {
+    if (!isLoopbackPeer(req.socket?.remoteAddress)) {
+      throw perimeterError(403, 'LOCAL_ONLY', 'Only the same-host TLS reverse proxy is allowed.');
+    }
+    const host = req.headers.host;
+    if (req.headersDistinct?.host?.length !== 1 || typeof host !== 'string' ||
+        host.toLowerCase() !== publicHost && !new RegExp('^' + publicHost.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ':[1-9]\\d{0,4}$').test(host.toLowerCase())) {
+      throw perimeterError(403, 'HOST_DENIED', 'Untrusted request host.');
+    }
+    const proto = req.headers['x-forwarded-proto'];
+    if (proto !== 'https') {
+      throw perimeterError(403, 'FORWARDED_HEADER_DENIED', 'Deployed mode requires HTTPS at the proxy.');
+    }
+    if (Object.keys(req.headers).some((name) =>
+      ['forwarded', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'cf-connecting-ip', 'via', 'proxy-authorization'].includes(name) ||
+      (name.startsWith('x-forwarded-') && !['x-forwarded-proto', 'x-forwarded-host', 'x-forwarded-for'].includes(name))
+    )) {
+      throw perimeterError(403, 'FORWARDED_HEADER_DENIED', 'Proxy metadata is not accepted.');
+    }
+    const forwardedHost = req.headers['x-forwarded-host'];
+    if (forwardedHost !== undefined && forwardedHost.toLowerCase() !== host.toLowerCase()) {
+      throw perimeterError(403, 'HOST_DENIED', 'Untrusted forwarded host.');
+    }
+    const origin = 'https://' + publicHost;
+    const supplied = req.headers.origin;
+    if (supplied !== undefined && (req.headersDistinct?.origin?.length > 1 || supplied !== origin)) {
+      throw perimeterError(403, 'ORIGIN_DENIED', 'Untrusted request origin.');
+    }
+    const referer = req.headers.referer;
+    if (referer !== undefined) {
+      try {
+        const ref = new URL(referer);
+        if (req.headersDistinct?.referer?.length > 1 || ref.origin !== origin || ref.username || ref.password) throw new Error();
+      } catch {
+        throw perimeterError(403, 'ORIGIN_DENIED', 'Untrusted request origin.');
+      }
+    }
+    if (req.headers['sec-fetch-site'] !== undefined &&
+      !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) {
+      throw perimeterError(403, 'ORIGIN_DENIED', 'Cross-origin requests are not accepted.');
+    }
+    return origin;
+  }
   if (!isLoopbackPeer(req.socket?.remoteAddress)) {
     throw perimeterError(403, 'LOCAL_ONLY', 'Only local loopback clients are allowed.');
   }
@@ -97,7 +140,7 @@ export function parseRequestTarget(target, origin) {
   }
 }
 
-export function applySecurityHeaders(res, requestId) {
+export function applySecurityHeaders(res, requestId, { deployed = false } = {}) {
   res.setHeader('X-Request-ID', requestId);
   res.setHeader('X-Correlation-ID', requestId);
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -108,6 +151,7 @@ export function applySecurityHeaders(res, requestId) {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'");
   res.setHeader('Cache-Control', 'no-store');
+  if (deployed) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
 }
 
 function apiKind(method) {

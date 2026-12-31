@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { CONFIG } from '../config.js';
+import { CONFIG, isDeployedMode } from '../config.js';
 import { handleApiRequest, sendJson, createApiMutationStore } from './routes.js';
 import {
   applySecurityHeaders, createRateLimiter, createApiAdmission, HTTP_LIMITS, parseRequestTarget,
@@ -159,11 +159,11 @@ export function createApp({ db, publicDir = CONFIG.PUBLIC_DIR, dbPath, onGenerat
     }
     res.once('finish', () => log('complete'));
     res.once('close', () => log('aborted'));
-    applySecurityHeaders(res, requestId);
+    applySecurityHeaders(res, requestId, { deployed: isDeployedMode() });
     let url;
     let origin;
     try {
-      origin = validateLocalRequest(req);
+      origin = validateLocalRequest(req, { deployed: isDeployedMode(), publicHost: CONFIG.PUBLIC_HOST });
       url = parseRequestTarget(req.url, origin);
       if (req.headers.origin === origin) {
         res.setHeader('Access-Control-Allow-Origin', origin);
