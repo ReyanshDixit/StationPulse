@@ -14,6 +14,16 @@
 
 > **Simulation only.** Stations, batteries, telemetry, inspections, and assigned identities are synthetic. StationPulse never connects to, commands, resets, or energizes real equipment. Technician handoffs are drafts until a simulated human operator assigns them. Role selection in the guided demo is not authentication. A separate authenticated single-organization rehearsal uses local accounts and synthetic records only. Neither mode is equipment-certified or approved for production. Do not deploy this prototype to the public internet.
 
+<h2 align="center">Quick Start</h2>
+
+Requires Node.js 22.16+ and Git. Run this single command in a terminal:
+
+```bash
+git clone https://github.com/ReyanshDixit/StationPulse.git && cd StationPulse && npm run demo
+```
+
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000) in your browser and select **Demo mode**. No API keys or dependency installation required.
+
 <h2 align="center">The Problem</h2>
 
 When an EV swap station loses service, drivers can arrive to find no charged pack, partners may not know which checks are permitted, and technicians receive incomplete evidence. Restoring a bay too early can create further risk. Allocation and custody add another challenge: an unsuitable battery can interrupt a trip, while an unexplained handover can become a dispute without reliable records.
