@@ -37,6 +37,21 @@ test('guide covers each deterministic seed scenario and provides only known dest
   for (const fragment of ['GUIDED_CHECKS','ESCALATED','IN_REPAIR','seven closure predicates','No external dispatch','Duplicate of INC-1001','Driver','test -e .env || test -L .env || (umask 077; cp -n .env.example .env)','chmod 600 .env','npm run config:check','npm run start:configured','npm run demo:configured','does not certify production']) {
     assert.ok(html.includes(fragment), fragment);
   }
+  assert.match(html, /<section class="demo-proof" aria-labelledby="demo-proof-title">/);
+  assert.match(html, /<h3 id="demo-proof-title">Judge proof map: read recovery in this order<\/h3>/);
+  for (const heading of ['Evidence', 'Next safe action', 'Hazard / escalation', 'Human approval', 'Audit proof']) {
+    assert.ok(html.includes(`<h4>${heading}</h4>`), heading);
+  }
+  assert.equal([...html.matchAll(/<strong>Look for:<\/strong>/g)].length, 5);
+  assert.equal([...html.matchAll(/<strong>Does not prove:<\/strong>/g)].length, 5);
+  assert.equal([...html.matchAll(/<strong>Proof to inspect:<\/strong>/g)].length, 3);
+  for (const fragment of ['exact latest eligible verification', 'hash integrity and semantic-history replay', 'does not approve, assign, close or restore anything']) {
+    assert.ok(html.includes(fragment), fragment);
+  }
+  const css = fs.readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.demo-proof__list \{[^}]*repeat\(auto-fit, minmax\(min\(220px, 100%\), 1fr\)\)/);
+  assert.match(css, /\.demo-walkthrough \.btn \{ min-height: 44px; \}/);
+  assert.match(css, /@media \(forced-colors: active\) \{[^}]*\.demo-proof__item/);
   const buttons = [...html.matchAll(/data-demo-destination="(\d+)" disabled/g)];
   assert.equal(buttons.length, 14);
   assert.deepEqual(demoDestination('1'), { role: 'partner', station: 'STN-NCR-01' });

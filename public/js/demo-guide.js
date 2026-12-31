@@ -12,6 +12,7 @@ export const DEMO_SCENARIOS = Object.freeze([
       ['Operations: close and restore simulated bays only after all seven closure predicates pass.', 'Review closure', { role: 'ops', incident: 'inc_seed_1001' }],
     ],
     expected: 'CLOSED and B2 AVAILABLE only after verification and human confirmation; valid audit history.',
+    proof: 'Fresh telemetry → server-permitted checks → exact current verification → explicit attestation → all seven closure predicates → valid audit.',
   },
   {
     code: 'INC-1002',
@@ -23,6 +24,7 @@ export const DEMO_SCENARIOS = Object.freeze([
       ['Technician: inspect the assigned record and retained safety lock. A draft or assignment is not a dispatch or a restoration.', 'Open Technician', { role: 'tech' }],
     ],
     expected: 'TECH_ASSIGNED only after simulated human Ops assignment; affected bays remain locked and unavailable. No external dispatch.',
+    proof: 'Safety lock and absent Partner checks → draft handoff → explicit simulated Ops assignment → lock and affected bays unchanged.',
   },
   {
     code: 'INC-1003',
@@ -35,6 +37,7 @@ export const DEMO_SCENARIOS = Object.freeze([
       ['Operations: review the latest verification, approval and all seven predicates; close only if the current gate permits restoration.', 'Review closure', { role: 'ops', incident: 'inc_seed_1003' }],
     ],
     expected: 'Failed/stale evidence blocks closure. Fresh post-repair verification plus matching human confirmation may permit CLOSED.',
+    proof: 'Failed current check and stale historical pass → disabled closure → fresh post-repair verification → exact attestation → closure predicates.',
   },
 ]);
 
@@ -42,6 +45,36 @@ export const DEMO_EXTRAS = Object.freeze([
   ['Before INC-1001 closes, use New fault report → Duplicate of INC-1001 in Operations. The matching report should link to the existing open incident.', 'Try duplicate report', { role: 'ops' }],
   ['Driver: inspect eligible fresh alternatives at STN-NCR-02. Distances, ETA and pack stock are synthetic estimates, not reservations.', 'Explore Driver', { role: 'driver', station: 'STN-NCR-02' }],
   ['Use Audit verification in the header. Require valid hash integrity and incident-history replay; inspect failure reasons instead of bypassing an invalid audit.', 'Open Operations', { role: 'ops' }],
+]);
+
+// Static reading aid for judges. It explains where existing server-recorded
+// proof appears; it does not create a recommendation or change any gate.
+const RECOVERY_PROOF_MAP = Object.freeze([
+  {
+    title: 'Evidence',
+    lookFor: 'Recorded telemetry, check, repair and verification entries with their station/bay scope and observation time.',
+    doesNotProve: 'A failed, stale or historical pass is not current recovery proof.',
+  },
+  {
+    title: 'Next safe action',
+    lookFor: 'Only the control the server currently permits for this role and incident state.',
+    doesNotProve: 'A disabled or absent control is a gate outcome to inspect, not a step to bypass.',
+  },
+  {
+    title: 'Hazard / escalation',
+    lookFor: 'The safety-lock warning, recorded safety flags and, when present, the draft technician handoff.',
+    doesNotProve: 'A draft or simulated assignment is not a dispatch, a lock release or a bay restoration.',
+  },
+  {
+    title: 'Human approval',
+    lookFor: 'An explicit attestation tied to the exact latest eligible verification check.',
+    doesNotProve: 'Approval is never automatic, and an earlier approval does not transfer to a newer check.',
+  },
+  {
+    title: 'Audit proof',
+    lookFor: 'Audit verification showing both hash integrity and semantic-history replay as valid, plus the incident audit sequence, transition, actor and hash.',
+    doesNotProve: 'An invalid or unestablished audit is a stop condition; the incident stays read-only rather than being repaired in the UI.',
+  },
 ]);
 
 const destinations = [...DEMO_SCENARIOS.flatMap(scenario => scenario.steps), ...DEMO_EXTRAS].map(step => step[2]);
@@ -73,6 +106,17 @@ export function renderDemoWalkthrough() {
   </li>`).join('');
   return `<div class="demo-walkthrough">
     <p class="text-sm secondary">Explore all three workflows and reopen the guide from any workspace. Local fixtures only: no real equipment, identity, notification or external provider call.</p>
+    <section class="demo-proof" aria-labelledby="demo-proof-title">
+      <h3 id="demo-proof-title">Judge proof map: read recovery in this order</h3>
+      <p class="text-sm secondary">Use these five checks in each Track 3 scenario. This guide only points to existing evidence and controls; it does not approve, assign, close or restore anything.</p>
+      <ol class="demo-proof__list">
+        ${RECOVERY_PROOF_MAP.map(item => `<li class="demo-proof__item">
+          <h4>${escapeHtml(item.title)}</h4>
+          <p><strong>Look for:</strong> ${escapeHtml(item.lookFor)}</p>
+          <p><strong>Does not prove:</strong> ${escapeHtml(item.doesNotProve)}</p>
+        </li>`).join('')}
+      </ol>
+    </section>
     <section class="demo-scenario">
       <div class="demo-scenario__heading"><h3>Track 1 · Right battery, right driver</h3></div>
       <ol class="demo-steps">
@@ -92,6 +136,7 @@ export function renderDemoWalkthrough() {
       <div class="demo-scenario__heading"><span class="text-xs mono">${escapeHtml(scenario.code)}</span><h3>${escapeHtml(scenario.title)}</h3></div>
       <p class="text-xs secondary">${escapeHtml(scenario.initial)}</p>
       <ol class="demo-steps">${steps(scenario.steps)}</ol>
+      <p class="text-sm demo-proof-line"><strong>Proof to inspect:</strong> ${escapeHtml(scenario.proof)}</p>
       <p class="text-sm demo-expected"><strong>Expected:</strong> ${escapeHtml(scenario.expected)}</p>
     </section>`).join('')}
     <section class="demo-scenario">
