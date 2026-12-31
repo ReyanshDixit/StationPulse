@@ -280,6 +280,20 @@ Reproduce the isolated local workload with `node scripts/benchmark-capacity.mjs`
 
 The rescan also bounded incident detail history by record count and bytes without deleting evidence, prevented concurrent duplicate reports from leaving affected bays available, and blocked overlapping safety locks across incidents. Critical initial reports can escalate synchronously (`orchestration: null`) before advisory generation. Cross-category overlapping active incidents remain blocked from independent restoration and require operator review; no automated merge or closure bypass exists. Operations renders 25 queue rows per page; Technician fetches at most eight details with three concurrent reads. The server still materializes the full incident summary list for exact dashboard counts; distributed storage, server-side pagination, authenticated tenants and durable idempotency remain future work. See the [hardening rescan](docs/HARDENING-RESCAN.md).
 
+
+<h2 align="center">Audited Claim Map</h2>
+
+| Claim | Status | Evidence |
+|---|---|---|
+| Offline test suite | Proven at current HEAD | 319/319 tests (`npm test`, provider `none`); older counts in dated docs are historical runs |
+| Forced verification fixtures cannot mint PASS outside demo | Proven at current HEAD | `test/verification-demo-gate.test.js`, `test/verification-residuals.test.js` |
+| Deployment adapter | Proven locally, not deployed | Approval contract + `test/deployment-adapter.test.js`; no public deployment performed |
+| Adapter failure events, request IDs, metrics | Proven at current HEAD | `test/observability.test.js`, `GET /api/metrics` |
+| Capacity admission model | Re-measured at `0c53440` | `docs/capacity-evidence.json` candidate block (linux/x64, Node v24.22.1); logical model, not an SLA |
+| Browser contrast/viewport (5.58:1, 16/16 cells) | Historical, not re-measured at HEAD | Measured at `fb0c8c7` on Mac Chromium; newer UI covered by tests only. Re-measure: `CHROMIUM_BIN=/path/to/chromium node scripts/verify-role-ui.mjs` |
+| Live Ollama / hosted model inference | Unverified | Fixtures only; no live model run in the audit environment |
+| Physical equipment, production capacity, SSO/tenant isolation, custody anchoring | Unverified / out of scope | Simulation-only prototype; see Boundaries below |
+
 <h2 align="center">API &amp; Verification</h2>
 
 | Endpoint | Purpose |
@@ -287,7 +301,8 @@ The rescan also bounded incident detail history by record count and bytes withou
 | `GET /api/auth/session` | Local rehearsal authentication session status or demo mode status |
 | `POST /api/auth/login` and `POST /api/auth/logout` | Organization-only session start/end; same-origin writes |
 | `GET /api/health` | Local liveness (authenticated in organization mode) |
-| `GET /api/ready` | Usable simulation and valid audit readiness |
+| `GET /api/ready` | Usable simulation and valid audit readiness (unauthenticated minimal status in deployed mode) |
+| `GET /api/metrics` | Tool latency, adapter fallbacks, gate rejections, verification freshness, handoff conversion (seed excluded) |
 | `GET /api/incidents` | Incident list, with supported filters |
 | `GET /api/incidents/:id` | Scoped incident and evidence bundle |
 | `POST /api/incidents` | Create or deduplicate a synthetic fault report |
