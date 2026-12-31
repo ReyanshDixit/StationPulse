@@ -57,13 +57,13 @@ The first exercises Track 1 and Track 2 via actual loopback HTTP on an in-memory
 
 ## Compact interface preview
 
-The current interface is shown in rendered device mockups using genuine local Chromium captures from UI merge `fb0c8c7`. These are synthetic demo records, not native apps or physical-device tests. See the [preview index](DEVICE-PREVIEWS.md) for the unframed screenshots.
+The current interface is shown in hand-held photographic mockups using genuine local Chromium captures of the UI merged in `fb0c8c7`. These are synthetic demo records, not native apps or physical-device tests. See the [preview index](DEVICE-PREVIEWS.md) for the unframed screenshots.
 
-![Allocation on a rendered laptop](assets/device-battery-allocation.webp)
+![Allocation on a hand-held laptop mockup](assets/photo-battery-allocation.webp)
 
-<p align="center"><img width="420" alt="Custody on a rendered phone" src="assets/device-battery-custody.webp"></p>
+<p align="center"><img width="420" alt="Custody on a hand-held phone mockup" src="assets/photo-battery-custody.webp"></p>
 
-![Partner recovery on a rendered laptop](assets/device-partner.webp)
+![Partner recovery on a hand-held laptop mockup](assets/photo-partner.webp)
 
 The figures above update presentation only; the following verification section remains the historical result for its frozen implementation.
 
