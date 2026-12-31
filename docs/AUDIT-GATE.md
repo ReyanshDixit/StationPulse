@@ -1,0 +1,44 @@
+# Audited gate: Track 3 must-solutions, closed gaps, unverified claims
+
+Measured at `ee95b99` (main after the evidence claim-map merge), Node
+v24.22.1 linux/x64, provider `none`, offline: syntax check pass, 319/319
+tests, recovery and battery simulations `ok: true`, capacity benchmark
+exit 0, secret-pattern scan clean, audit chain and semantic history valid
+in simulation. Hosted CI (Node 22/24 + GitGuardian) passed on every merged
+pull request below. The submitted `v0.1.0` tag was not modified. Nothing
+was published, deployed, or submitted.
+
+## Track 3 must-solutions mapped to code and proving tests
+
+| Must-solution | Code | Proving tests |
+|---|---|---|
+| Fault report intake, deduplication, scoped diagnosis | `src/services/incident-service.js`, `src/agent/streams/triage-stream.js`, `src/agent/orchestrator.js` | deduplication, hazard-duplicate scope union/lock, simultaneous-report convergence |
+| Likely cause, confidence, missing info; bounded streams and tools | `src/agent/streams/*`, `src/agent/tools.js`, `src/shared/schemas.js` | five streams offline, seven tool envelopes, strict schema rejection with bounded logs |
+| Safe guided checks and hazard safety lock | `src/shared/catalog.js`, `src/domain/safety-gate.js` | catalog-only checks, exact scoped fresh telemetry, hazard thresholds/boundaries |
+| Technician handoff draft only, human assignment; driver alternatives | `src/agent/streams/escalation-stream.js`, `src/services/driver-eligibility.js` | DRAFT never auto-dispatches, Ops-only assignment, fresh eligible alternatives excluding origin |
+| Fresh verification, exact human approval, seven-predicate closure | `src/domain/closure-gate.js`, `src/agent/streams/verification-stream.js` | closure matrix, stale/failed invalidation, exact-check attestation, rollback on restore failure |
+| Append-only audit with semantic replay | `src/db/database.js` | forged-row detection, update/delete triggers, illegal-history readiness denial |
+
+## Gaps closed
+
+1. Forced verification modes gated behind explicit offline demo mode
+   (PR #15), including DB triggers, rejection audit events, request IDs.
+2. Approval-gated deployment adapter preserving loopback defaults (PR #16).
+3. Adapter failure events, request-ID threading, metrics aggregation
+   (PR #17).
+4. Historical evidence refreshed or marked historical; audited claim map
+   (PR #19).
+5. Unproven claims consolidated and explicitly marked unverified (PR #19).
+6. Residuals: telemetry-preset policy, verification provenance in the
+   closure gate, forced-rejection idempotency (PR #18).
+
+## Explicitly unverified
+
+- Live Ollama inference and hosted-model compatibility (fixtures only).
+- Browser contrast/viewport at current HEAD (historical at `fb0c8c7`;
+  static token contrast test only).
+- Physical equipment, phone hardware, full WCAG audit.
+- Production capacity/SLA, distributed deployment, disaster recovery.
+- SSO/MFA, tenant isolation, custody anchoring, equipment certification.
+- Database-file writer who also forges hash-chained audit history:
+  filesystem access is the trust boundary.
