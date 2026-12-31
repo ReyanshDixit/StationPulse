@@ -170,6 +170,7 @@ export function initDatabase(dbPath = CONFIG.DB_PATH, { provenanceKey = undefine
     const keyFile = provenanceKeyFile ?? CONFIG.PROVENANCE_KEY_FILE;
     attachProvenanceKey(db, provenanceKey ?? (keyFile ? loadProvenanceKey(keyFile) : null), keyFile || null);
     if (isKeyed(db) && db.prepare('SELECT count(*) AS n FROM audit_events').get().n > 0) markAnchorExpected(db);
+    if (!columns('telemetry_snapshots').includes('provenance_source')) db.exec("ALTER TABLE telemetry_snapshots ADD COLUMN provenance_source TEXT NOT NULL DEFAULT 'seed'");
     if (!columns('tool_invocations').includes('request_id')) {
       db.exec('ALTER TABLE tool_invocations ADD COLUMN request_id TEXT');
     }

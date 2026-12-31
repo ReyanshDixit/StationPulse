@@ -1,0 +1,34 @@
+{
+  "environment": {
+    "node": "v24.22.1",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "measured_at": "2026-12-31T06:08:20.481Z",
+  "note": "Local single-process loopback observation against admission caps. Not production capacity, users, or an SLA.",
+  "reads": {
+    "label": "read burst",
+    "total": 300,
+    "outcomes": {
+      "200": 120,
+      "429": 180
+    },
+    "p50_ms": 39.1,
+    "p95_ms": 199,
+    "elapsed_ms": 644
+  },
+  "writes": {
+    "label": "same-key write burst",
+    "total": 200,
+    "outcomes": {
+      "201": 30,
+      "429": 170
+    },
+    "p50_ms": 52.1,
+    "p95_ms": 67.3,
+    "elapsed_ms": 454
+  },
+  "ready_status": 429,
+  "audit_valid": true,
+  "heap_used_mib": 24
+}
