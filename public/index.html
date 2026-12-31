@@ -37,11 +37,11 @@
           <span class="dot dot--muted" id="readiness-dot" aria-hidden="true"></span>
           <span id="readiness-text">Simulation · Checking</span>
         </span>
-        <button type="button" class="status-chip status-chip--audit" id="audit-badge-btn" title="Verify SHA-256 append-only audit hash chain">
+        <button type="button" class="btn btn--ghost btn--sm audit-verification" id="audit-badge-btn" title="Verify SHA-256 append-only audit hash chain">
           <span class="dot dot--muted" id="audit-badge-dot" aria-hidden="true"></span>
           <span id="audit-badge-text">Audit Chain …</span>
         </button>
-        <button type="button" class="btn btn--primary btn--sm" id="guided-demo-btn" aria-haspopup="dialog">
+        <button type="button" class="btn btn--ghost btn--sm" id="guided-demo-btn" aria-haspopup="dialog">
           Demo mode
         </button>
         <span id="session-identity" class="status-chip" hidden></span>
@@ -51,19 +51,22 @@
         </button>
       </div>
     </div>
-    <nav class="track-tabs" id="track-navigation" aria-label="Battery and station workflows" hidden>
-    <button type="button" class="track-tab" data-track="recovery">Station recovery</button>
-    <button type="button" class="track-tab" data-track="allocate">Battery allocation</button>
-    <button type="button" class="track-tab" data-track="custody">Battery custody</button>
-  </nav>
   </header>
 
-  <main id="app-view" class="app-main" tabindex="-1" aria-label="StationPulse workspace" aria-busy="true">
-    <div class="loading-panel" role="status">
-      <span class="spinner" aria-hidden="true"></span>
-      <span>Loading StationPulse control plane…</span>
-    </div>
-  </main>
+  <div class="workspace-layout">
+    <nav class="track-tabs" id="track-navigation" aria-label="Battery and station workflows" hidden>
+      <button type="button" class="track-tab" data-track="recovery">Station recovery</button>
+      <button type="button" class="track-tab" data-track="allocate">Battery allocation</button>
+      <button type="button" class="track-tab" data-track="custody">Battery custody</button>
+    </nav>
+
+    <main id="app-view" class="app-main" tabindex="-1" aria-label="StationPulse workspace" aria-busy="true">
+      <div class="loading-panel" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Loading StationPulse…</span>
+      </div>
+    </main>
+  </div>
 
   <div id="modal-root"></div>
   <div id="toast-root" class="toast-stack" aria-live="polite" aria-atomic="false"></div>

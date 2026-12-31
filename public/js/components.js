@@ -246,7 +246,7 @@ export function openModal({ title, bodyHtml, footerHtml = '', onClose = null, ma
   closeActiveModal();
   if (activeModal) return activeModal;
   const previous = document.activeElement;
-  const backgrounds = [...document.querySelectorAll('.topbar, #app-view, #skip-to-main')];
+  const backgrounds = [...document.querySelectorAll('.topbar, #track-navigation, #app-view, #skip-to-main')];
   const inertBefore = backgrounds.map(el => el.inert);
   backgrounds.forEach(el => { el.inert = true; });
   document.body.classList.add('modal-open');

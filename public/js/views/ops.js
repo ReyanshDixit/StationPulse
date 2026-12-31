@@ -12,7 +12,6 @@ import {
   renderErrorBanner,
   renderLoading,
   renderStationBayTiles,
-  severityBadge,
   stateBadge,
   stationStatusBadge,
   toast,
@@ -59,7 +58,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
   const bodyHtml = `
     <div id="fault-modal-error"></div>
     <div class="preset-row">
-      <span class="preset-row__label">Quick-fill presets:</span>
+      <span class="preset-row__label">Presets</span>
       <button type="button" class="btn btn--xs" data-preset="normal">Simulated charger fault</button>
       <button type="button" class="btn btn--xs" data-preset="duplicate">Duplicate of INC-1001</button>
       <button type="button" class="btn btn--xs btn--danger-outline" data-preset="hazard">Simulated safety hazard</button>
@@ -71,7 +70,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
         <select class="select" id="nf-station" name="station_id" required>${stationOptions}</select>
       </div>
       <div class="form-field">
-        <label class="form-label" for="nf-category">Fault Category</label>
+        <label class="form-label" for="nf-category">Fault category</label>
         <select class="select" id="nf-category" name="category" required>
           ${Object.entries(CATEGORY_LABELS)
             .map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(v)}</option>`)
@@ -80,12 +79,12 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
       </div>
 
       <div class="form-field form-field--full">
-        <span class="form-label">Affected Bays (select at least one)</span>
+        <span class="form-label">Affected bays (select at least one)</span>
         <div class="chip-select-row" id="nf-bays">${buildBayCheckboxes(defaultStationId, ['B3'])}</div>
       </div>
 
       <div class="form-field form-field--full">
-        <label class="form-label" for="nf-title">Fault Title</label>
+        <label class="form-label" for="nf-title">Fault title</label>
         <input class="input" id="nf-title" name="title" type="text" required minlength="5" maxlength="140" placeholder="e.g., Bay B3 charger indicator dark after swap" />
       </div>
 
@@ -95,28 +94,28 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
       </div>
 
       <div class="form-field">
-        <label class="form-label" for="nf-severity">Initial Severity</label>
+        <label class="form-label" for="nf-severity">Initial severity</label>
         <select class="select" id="nf-severity" name="severity">
-          <option value="LOW">LOW</option>
-          <option value="MEDIUM" selected>MEDIUM</option>
-          <option value="HIGH">HIGH</option>
-          <option value="CRITICAL">CRITICAL</option>
+          <option value="LOW">Low</option>
+          <option value="MEDIUM" selected>Medium</option>
+          <option value="HIGH">High</option>
+          <option value="CRITICAL">Critical</option>
         </select>
       </div>
 
       <div class="form-field">
-        <label class="form-label" for="nf-role">Reporter Role</label>
+        <label class="form-label" for="nf-role">Reporter role</label>
         <input class="input" id="nf-role" value="${actualRole==='ops'?'Operations':'Partner'}" readonly />
         <input type="hidden" name="reporter_role" value="${actualRole}" />
       </div>
 
       <div class="form-field form-field--full">
-        <label class="form-label" for="nf-reporter">Reporter Name</label>
+        <label class="form-label" for="nf-reporter">Reporter name</label>
         <input class="input" id="nf-reporter" name="reporter_name" type="text" required minlength="2" maxlength="80" value="${escapeHtml(reporterName)}"${authenticatedUser?' readonly':''} />
       </div>
 
       <div class="form-field form-field--full">
-        <span class="form-label">Observed Symptoms</span>
+        <span class="form-label">Observed symptoms</span>
         <div class="chip-select-row" id="nf-symptoms">
           ${SYMPTOM_OPTIONS.map(
             (s) => `
@@ -141,10 +140,10 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
 
   const footerHtml = `
     <button type="button" class="btn" data-modal-close>Cancel</button>
-    <button type="submit" form="new-fault-form" class="btn btn--primary" id="nf-submit-btn">Submit Fault Report</button>
+    <button type="submit" form="new-fault-form" class="btn btn--primary" id="nf-submit-btn">Submit fault report</button>
   `;
 
-  const modal = openModal({ title: 'Report Station Fault', bodyHtml, footerHtml });
+  const modal = openModal({ title: 'Report station fault', bodyHtml, footerHtml });
   const form = modal.root.querySelector('#new-fault-form');
   const errBox = modal.root.querySelector('#fault-modal-error');
   const baysWrap = modal.root.querySelector('#nf-bays');
@@ -232,7 +231,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
     errBox.innerHTML = '';
     const bayIds = [...form.querySelectorAll('input[name="bay_id"]:checked')].map((i) => i.value);
     if (!bayIds.length) {
-      errBox.innerHTML = renderErrorBanner('Please select at least one affected bay.', 'Validation Error');
+      errBox.innerHTML = renderErrorBanner('Please select at least one affected bay.', 'Validation error');
       return;
     }
     const symptoms = [...form.querySelectorAll('input[name="symptom"]:checked')].map((i) => i.value);
@@ -279,7 +278,7 @@ export function openNewFaultModal({ stations, defaultStationId = 'STN-NCR-01', r
       presets.forEach(btn=>btn.disabled=false);
       modal.setBusy(false);
       submitBtn.disabled = false;
-      submitBtn.textContent = 'Submit Fault Report';
+      submitBtn.textContent = 'Submit fault report';
     }
   });
 }
@@ -337,66 +336,61 @@ export async function renderOpsView(container, ctx) {
       <div class="kpi-strip" aria-label="Simulated operations KPIs">
         <div class="kpi-cell">
           <span class="kpi-label">Active incidents</span>
-          <span class="kpi-value${k.active_incidents > 0 ? ' kpi-value--caution' : ''}">${escapeHtml(k.active_incidents ?? 0)}</span>
+          <span class="kpi-value">${escapeHtml(k.active_incidents ?? 0)}</span>
           <span class="kpi-foot">${escapeHtml(k.critical_escalated ?? 0)} critical / escalated</span>
         </div>
         <div class="kpi-cell">
           <span class="kpi-label">Unavailable bays</span>
-          <span class="kpi-value${k.unavailable_bays > 0 ? ' kpi-value--danger' : ''}">${escapeHtml(k.unavailable_bays ?? 0)}<span class="muted" style="font-size:15px;"> / ${escapeHtml(k.total_bays ?? 0)}</span></span>
-          <span class="kpi-foot">of total capacity</span>
+          <span class="kpi-value">${escapeHtml(k.unavailable_bays ?? 0)} <span class="muted text-sm">/ ${escapeHtml(k.total_bays ?? 0)}</span></span>
         </div>
         <div class="kpi-cell">
-          <span class="kpi-label">Swaps/hr lost</span>
-          <span class="kpi-value">${escapeHtml(k.sim_affected_swaps_per_hour ?? 0)}</span>
-          <span class="kpi-foot">Estimated capacity</span>
+          <span class="kpi-label">Avg restoration time</span>
+          <span class="kpi-value">${k.avg_sim_ttr_min !== null && k.avg_sim_ttr_min !== undefined ? `${escapeHtml(Number(k.avg_sim_ttr_min).toFixed(1))} min` : '—'}</span>
         </div>
-        <div class="kpi-cell">
-          <span class="kpi-label">Avg. restoration time</span>
-          <span class="kpi-value kpi-value--accent">${k.avg_sim_ttr_min !== null && k.avg_sim_ttr_min !== undefined ? `${escapeHtml(Number(k.avg_sim_ttr_min).toFixed(1))}m` : '—'}</span>
-          <span class="kpi-foot">Simulation time</span>
-        </div>
-        <div class="kpi-cell">
-          <span class="kpi-label">Blocked cases</span>
-          <span class="kpi-value${k.gate_blocked_incidents > 0 ? ' kpi-value--danger' : ''}">${escapeHtml(k.gate_blocked_incidents ?? 0)}</span>
-          <span class="kpi-foot">Held open by safety/verify gate</span>
-        </div>
+      </div>
+      <div class="kpi-secondary" aria-label="Additional simulated capacity and gate metrics">
+        <span>Swaps/hr lost <strong class="tabular">${escapeHtml(k.sim_affected_swaps_per_hour ?? 0)}</strong></span>
+        <span>Blocked cases <strong class="tabular">${escapeHtml(k.gate_blocked_incidents ?? 0)}</strong></span>
       </div>
     `;
 
     const incidentRows = visibleIncidents.length
-      ? visibleIncidents
-          .map((inc) => {
-            const bays = getAffectedBays(inc);
-            const locked = Boolean(inc.safety_locked);
-            const dupCount = Number(inc.duplicate_count || 0);
-            return `
-              <tr class="${locked ? 'is-locked' : ''}">
-                <td>
-                  <div class="row-gap">
-                    <span class="mono fw-700">${escapeHtml(inc.code)}</span>
-                    ${locked ? '<span class="badge badge--danger badge--mono">SAFETY LOCK</span>' : ''}
-                    ${dupCount > 0 ? `<span class="badge badge--amber badge--mono">+${dupCount} dup</span>` : ''}
-                  </div>
-                  <div class="cell-secondary">${escapeHtml(formatRelativeTime(inc.updated_at || inc.created_at))}</div>
-                </td>
-                <td>
-                  <div class="cell-primary">${escapeHtml(inc.title)}</div>
-                  <div class="cell-secondary">${escapeHtml(inc.station_name || inc.station_id)} · <span class="mono">${escapeHtml(CATEGORY_LABELS[inc.category] || inc.category)}</span></div>
-                </td>
-                <td>${stateBadge(inc.state)}</td>
-                <td>${severityBadge(inc.severity)}</td>
-                <td>
-                  <div class="mono fw-600">${escapeHtml(bays.join(', ') || '—')}</div>
-                  <div class="cell-secondary tabular">${escapeHtml(inc.affected_capacity_slots ?? bays.length * 4)} swaps/hr sim</div>
-                </td>
-                <td style="text-align:right;">
-                  <button type="button" class="btn btn--xs" aria-label="Open incident ${escapeHtml(inc.code)}" data-open-incident="${escapeHtml(inc.id || inc.code)}">Open</button>
-                </td>
-              </tr>
-            `;
-          })
-          .join('')
-      : `<tr><td colspan="6"><div class="empty-state">No incidents match this filter.</div></td></tr>`;
+      ? visibleIncidents.map(inc => {
+          const bays = getAffectedBays(inc);
+          const locked = Boolean(inc.safety_locked);
+          const dupCount = Number(inc.duplicate_count || 0);
+          const severity = String(inc.severity || 'MEDIUM').toLowerCase();
+          const severityClass = ['low', 'medium', 'high', 'critical'].includes(severity) ? severity : 'medium';
+          const station = inc.station_name || inc.station_id;
+          const category = CATEGORY_LABELS[inc.category] || inc.category;
+          const age = formatRelativeTime(inc.updated_at || inc.created_at);
+          const capacity = inc.affected_capacity_slots ?? bays.length * 4;
+          const stateName = STATE_LABELS[inc.state] || inc.state;
+          const accessibleLabel = `Open incident ${inc.code}: ${inc.title}, ${stateName}, ${station}, severity ${severity}${locked ? ', safety lock active' : ''}, bays ${bays.join(', ') || 'none'}, ${capacity} simulated swaps/hr, ${category}, ${age}${dupCount > 0 ? `, ${dupCount} duplicate reports` : ''}`;
+          return `
+            <li class="incident-row incident-row--${severityClass}${locked ? ' is-locked' : ''}">
+              <button type="button" class="incident-open" data-open-incident="${escapeHtml(inc.id || inc.code)}" aria-label="${escapeHtml(accessibleLabel)}" title="${escapeHtml(`Severity: ${severity}`)}">
+                <span class="incident-main">
+                  ${stateBadge(inc.state)}
+                  <strong class="cell-primary">${escapeHtml(inc.title)}</strong>
+                  <span class="cell-secondary">${escapeHtml(station)}</span>
+                  ${severityClass === 'critical' ? '<span class="badge badge--danger">Critical</span>' : ''}
+                  ${locked ? '<span class="badge badge--danger">Safety lock</span>' : ''}
+                </span>
+                <span class="incident-meta text-xs muted">
+                  <span>Bays <span class="mono">${escapeHtml(bays.join(', ') || '—')}</span></span>
+                  <span class="tabular">${escapeHtml(capacity)} swaps/hr</span>
+                  <span class="mono">${escapeHtml(inc.code)}</span>
+                  <span>${escapeHtml(category)}</span>
+                  <span>${escapeHtml(age)}</span>
+                  ${dupCount > 0 ? `<span>${escapeHtml(dupCount)} duplicate${dupCount === 1 ? '' : 's'}</span>` : ''}
+                </span>
+                <span class="incident-chevron" aria-hidden="true">›</span>
+              </button>
+            </li>
+          `;
+        }).join('')
+      : '<li class="empty-state">No incidents match this filter.</li>';
 
     const stationCards = stations
       .map((st) => {
@@ -429,7 +423,7 @@ export async function renderOpsView(container, ctx) {
           return `
         <tr>
           <td class="mono muted">#${escapeHtml(ev.seq)}</td>
-          <td><span class="badge badge--neutral badge--mono">${escapeHtml(ev.event_type)}</span></td>
+          <td><span class="mono text-xs">${escapeHtml(ev.event_type)}</span></td>
           <td class="mono text-xs">${ev.from_state || ev.to_state ? `${escapeHtml(ev.from_state || '∅')} → ${escapeHtml(ev.to_state || '∅')}` : '—'}</td>
           <td>
             <div class="text-sm fw-600">${escapeHtml(ev.actor_name)}</div>
@@ -450,11 +444,11 @@ export async function renderOpsView(container, ctx) {
         <div class="page-header">
           <div>
             <h1 class="page-title">Operations Recovery Control</h1>
-            <p class="page-subtitle">Deterministic incident triage, safety locks, closure gates, and hash-chained audit trail across Delhi NCR swap stations. All KPIs are simulated.</p>
+            <p class="page-subtitle">Monitor simulated faults and capacity across Delhi NCR swap stations.</p>
           </div>
           <div class="page-actions">
             <button type="button" class="btn" id="ops-refresh-btn">Refresh</button>
-            <button type="button" class="btn btn--primary" id="ops-new-fault-btn"${chainValid?'':' disabled'}>+ New Fault Report</button>
+            <button type="button" class="btn btn--primary" id="ops-new-fault-btn"${chainValid?'':' disabled'}>+ New fault report</button>
           </div>
         </div>
 
@@ -463,10 +457,10 @@ export async function renderOpsView(container, ctx) {
 
         <section class="panel">
           <div class="panel-header">
-            <h2 class="panel-title">Incident Queue <span class="badge badge--neutral badge--mono">${incidents.length}</span></h2>
+            <h2 class="panel-title">Incident queue${stateFilter ? ` <span class="panel-meta">${escapeHtml(incidents.length)} cases</span>` : ''}</h2>
             <div class="row-gap">
               <label class="text-xs muted fw-600" for="ops-state-filter">State</label>
-              <select class="select" id="ops-state-filter" style="width:auto;padding:5px 8px;font-size:12px;">
+              <select class="select" id="ops-state-filter" >
                 <option value="">All states (${allIncidents.length})</option>
                 ${Object.entries(STATE_LABELS)
                   .map(([k, v]) => `<option value="${escapeHtml(k)}"${stateFilter === k ? ' selected' : ''}>${escapeHtml(v)}</option>`)
@@ -475,42 +469,28 @@ export async function renderOpsView(container, ctx) {
             </div>
           </div>
           <div class="panel-body panel-body--flush">
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Incident</th>
-                    <th>Summary &amp; Station</th>
-                    <th>State</th>
-                    <th>Severity</th>
-                    <th>Affected Bays</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>${incidentRows}</tbody>
-              </table>
-            </div>${pages>1?`<nav class="row-between panel-body" aria-label="Incident queue pages"><button type="button" class="btn btn--sm" id="ops-page-prev"${page===0?' disabled':''}>Previous</button><span class="text-sm muted">Page ${page+1} of ${pages}</span><button type="button" class="btn btn--sm" id="ops-page-next"${page+1>=pages?' disabled':''}>Next</button></nav>`:''}
+            <ul class="incident-list" aria-label="Incidents">${incidentRows}</ul>${pages>1?`<nav class="row-between panel-body" aria-label="Incident queue pages"><button type="button" class="btn btn--sm" id="ops-page-prev"${page===0?' disabled':''}>Previous</button><span class="text-sm muted">Page ${page+1} of ${pages}</span><button type="button" class="btn btn--sm" id="ops-page-next"${page+1>=pages?' disabled':''}>Next</button></nav>`:''}
           </div>
         </section>
 
         <section class="panel">
           <div class="panel-header">
-            <h2 class="panel-title">Station Health Overview <span class="badge badge--neutral">Simulated</span></h2>
+            <h2 class="panel-title">Station Health Overview</h2>
             <form id="ops-sim-tel-form" class="inline-toolbar">
-              <select class="select" name="station_id" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Station for simulated telemetry">
+              <select class="select" name="station_id"  aria-label="Station for simulated telemetry">
                 ${stations.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} — ${escapeHtml(s.name)}</option>`).join('')}
               </select>
-              <select class="select" name="bay_id" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Bay for simulated telemetry">
+              <select class="select" name="bay_id"  aria-label="Bay for simulated telemetry">
                 ${(stations[0]?.bays||[]).map(b=>`<option value="${escapeHtml(b.bay_code)}">Bay ${escapeHtml(b.bay_code)}</option>`).join('')}
               </select>
-              <select class="select" name="preset" style="width:auto;padding:5px 8px;font-size:12px;" aria-label="Telemetry preset">
-                <option value="HEALTHY">HEALTHY</option>
-                <option value="FAULT_CONNECTOR">FAULT_CONNECTOR</option>
-                <option value="POWER_OUTAGE">POWER_OUTAGE</option>
-                <option value="THERMAL_SPIKE">THERMAL_SPIKE</option>
-                <option value="STALE">STALE (old timestamp)</option>
+              <select class="select" name="preset"  aria-label="Telemetry preset">
+                <option value="HEALTHY">Healthy</option>
+                <option value="FAULT_CONNECTOR">Connector fault</option>
+                <option value="POWER_OUTAGE">Power outage</option>
+                <option value="THERMAL_SPIKE">Thermal spike</option>
+                <option value="STALE">Stale (old timestamp)</option>
               </select>
-              <button type="submit" class="btn btn--sm"${chainValid?'':' disabled'}>Simulate Telemetry</button>
+              <button type="submit" class="btn btn--sm"${chainValid?'':' disabled'}>Simulate telemetry</button>
             </form>
           </div>
           <div class="panel-body">
@@ -521,16 +501,14 @@ export async function renderOpsView(container, ctx) {
         <section class="panel">
           <div class="panel-header">
             <div class="row-gap">
-              <h2 class="panel-title">Append-Only Audit Trail</h2>
-              <span class="badge ${chainValid ? 'badge--emerald' : 'badge--danger'} badge--mono">
-                ${chainValid ? 'Audit chain and history valid' : 'Audit not verified'} · ${escapeHtml(chainStatus.total_events ?? auditEvents.length)} events
-              </span>
+              <h2 class="panel-title">Append-only audit trail</h2>
+              <span class="panel-meta">${escapeHtml(chainStatus.total_events ?? auditEvents.length)} events</span>${chainValid ? '' : '<span class="badge badge--danger">Audit not verified</span>'}
             </div>
-            <button type="button" class="btn btn--sm" id="ops-verify-audit-btn">Verify Hash Chain</button>
+            <button type="button" class="btn btn--sm" id="ops-verify-audit-btn">Verify hash chain</button>
           </div>
           ${
             auditVerifyResult
-              ? `<div style="padding:10px 18px;border-bottom:1px solid var(--border);background:${auditVerifyResult.valid ? 'var(--accent-soft)' : 'var(--danger-soft)'};font-size:12.5px;">
+              ? `<div class="panel-body banner ${auditVerifyResult.valid ? 'banner--emerald' : 'banner--danger'}">
                   <strong>${auditVerifyResult.valid ? 'Verified intact:' : 'Verification failed:'}</strong>
                   ${auditVerifyResult.valid ? `All ${escapeHtml(auditVerifyResult.total_events)} events pass integrity and semantic-history checks. Head: <span class="mono">${escapeHtml(truncHash(auditVerifyResult.head_hash, 18))}</span>` : escapeHtml(auditVerifyResult.reason || 'Hash mismatch')}
                 </div>`
@@ -584,12 +562,11 @@ export async function renderOpsView(container, ctx) {
       draw(dashboard, auditRes,ticket);
     });
 
-    container.querySelectorAll('[data-open-incident]').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const id = el.getAttribute('data-open-incident');
-        if (id) ctx.openIncident(id);
-      });
+    container.querySelector('.incident-list')?.addEventListener('click', (e) => {
+      const control = e.target.closest('[data-open-incident]');
+      if (!control || !e.currentTarget.contains(control) || !guard.current(ticket)) return;
+      const id = control.getAttribute('data-open-incident');
+      if (id) ctx.openIncident(id);
     });
 
     const telemetryForm=container.querySelector('#ops-sim-tel-form');
