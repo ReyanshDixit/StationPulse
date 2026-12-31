@@ -66,8 +66,8 @@
   },
   "candidate": {
     "environment": {
-      "node": "v24.21.0",
-      "platform": "darwin",
+      "node": "v24.22.1",
+      "platform": "linux",
       "arch": "x64"
     },
     "rateModel": {
@@ -88,8 +88,8 @@
       },
       "pendingBeforeRelease": 17,
       "peakDriverOutstanding": 145,
-      "processHeapGrowthMiB": 0.645,
-      "elapsedMs": 713.959,
+      "processHeapGrowthMiB": 0.445,
+      "elapsedMs": 369.241,
       "storeBeforeRelease": {
         "active": 1,
         "joining": 16,
@@ -116,8 +116,8 @@
       },
       "pendingBeforeRelease": 16,
       "peakDriverOutstanding": 144,
-      "processHeapGrowthMiB": 3.898,
-      "elapsedMs": 1524.815,
+      "processHeapGrowthMiB": 3.332,
+      "elapsedMs": 388.484,
       "storeBeforeRelease": {
         "active": 16,
         "joining": 0,
@@ -177,16 +177,17 @@
           "rejected": 0
         }
       },
-      "p50Ms": 58.349,
-      "p95Ms": 220.249,
+      "p50Ms": 28.141,
+      "p95Ms": 74.134,
       "p95ByStatusMs": {
-        "201": 167.168,
-        "429": 225.033
+        "201": 59.103,
+        "429": 77.566
       },
-      "elapsedMs": 772.661
+      "elapsedMs": 339.417
     },
     "limits": "Models evaluate 40,000 logical attempts independently; the HTTP run uses 256 requests and at most 24 in flight. Not proof of a production 40,000-user service."
   },
   "scope": "Synthetic logical held-operation models and bounded local HTTP. Not a 40,000-user production capacity claim.",
-  "measurement_note": "Baseline and candidate were single local runs; baseline measured aggregate HTTP latency only. Candidate status-separated p95 and heap readings are observations under local concurrent verification, not controlled speedup or a production SLA."
+  "measurement_note": "Candidate re-measured at candidate_commit on linux/x64 Node v24.22.1 with scripts/benchmark-capacity.mjs (exit 0). Baseline block is the historical darwin run at baseline_commit. Logical admission model, not users served or an SLA.",
+  "candidate_commit": "0c53440a53de18e0b2d556cf1e0ff64ba0c4a6d2"
 }
