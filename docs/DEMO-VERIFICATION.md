@@ -46,9 +46,11 @@ The rescan started from the verified local milestone `e169d2e`. The prior comple
 - **Fresh audit:** Resuming a generated database previously nested future resets beneath it, bypassing the intended family cap. The shared canonical family resolver and regression tests preserve the earlier history and count legacy nested generations toward 16. Help or invalid demo arguments no longer create files. Configuration and database location checks, non-clobber setup instructions, and static asset confinement prevent accidental secret/database delivery through the local web server. Supported asset types are still public, so never put secrets in `public/`.
 - **Browser evidence:** actual Chromium on the local Mac: 16/16 existing role × viewport cells and guided activation at 320 and 1440 px; all 14 navigation controls, explicit confirmation, original database checksum preserved, Escape restores focus, safety-locked partner has no check form, blocked closure remains blocked, configured provider disables guide actions, zero browser exceptions/external requests. Existing happy-path and locked-role end-to-end checks also passed.
 
-| Guided demo opened on mobile | Fresh verified demo on desktop |
-|---|---|
-| ![Guided demo at 320px](assets/guided-demo-mobile.png) | ![Activated guided demo at 1440px](assets/guided-demo-desktop.png) |
+The following presentation previews use fresh Chromium captures from UI merge `fb0c8c7` placed into rendered device frames. The verification results above remain historical. See [unframed browser captures](DEVICE-PREVIEWS.md); this does not establish native-device compatibility.
+
+![Fresh verified demo on a rendered laptop](assets/device-guided-demo-desktop.webp)
+
+<p align="center"><img width="420" alt="Guided demo on a rendered phone" src="assets/device-guided-demo-mobile.webp"></p>
 
 See [configuration and secret handling](configuration.md) and the [guided demo runbook](demo-runbook.md) for the exact local commands, role walkthrough, failure checks, and prerequisites before organizational deployment. No real provider key, external service call or physical station integration was used. Passing the synthetic demo does not prove production readiness. No final release gate or deployment has been started.
 

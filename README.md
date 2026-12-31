@@ -14,9 +14,55 @@
 
 > **Simulation only.** Stations, batteries, telemetry, inspections, and assigned identities are synthetic. StationPulse never connects to, commands, resets, or energizes real equipment. Technician handoffs are drafts until a simulated human operator assigns them. Role selection in the guided demo is not authentication. A separate authenticated single-organization rehearsal uses local accounts and synthetic records only. Neither mode is equipment-certified or approved for production. Do not deploy this prototype to the public internet.
 
-<h2 align="center">What StationPulse Does</h2>
+<h2 align="center">The Problem</h2>
 
-StationPulse ties three synthetic workflows to one local inventory and audit trail: trip-fit battery allocation, custody and fair discrepancy resolution, and fault recovery. An unavailable swap bay reduces capacity and makes it harder for drivers to find a charged pack; the original station recovery workflow is: accept a fault report, isolate the affected simulated scope, gather evidence, keep unsafe cases locked, verify a repair, and restore bay availability only after confirmation. The decision to change state is deterministic and executed outside the model.
+When an EV swap station loses service, drivers can arrive to find no charged pack, partners may not know which checks are permitted, and technicians receive incomplete evidence. Restoring a bay too early can create further risk. Allocation and custody add another challenge: an unsuitable battery can interrupt a trip, while an unexplained handover can become a dispute without reliable records.
+
+<h2 align="center">The Solution</h2>
+
+**StationPulse is an offline-first, evidence-led recovery prototype.** It connects three separate HackSmart 2.0 challenges through one simulated inventory, local API and append-only audit trail.
+
+| Challenge | Solution |
+|---|---|
+| **Track 3 · Station Back in Service (primary)** | Turn a fault report into a scoped diagnosis, permitted checks or human escalation, then restore bay availability only after fresh verification and explicit confirmation. |
+| **Track 1 · Right Battery, Right Driver** | Match an eligible simulated pack to the trip and load, explain the selection, or return a clear no-match outcome. |
+| **Track 2 · Who Has the Battery?** | Record custody handovers, detect discrepancies, collect evidence and allow the named respondent to reply before Operations resolves the case. |
+
+<h2 align="center">How It Works</h2>
+
+1. **Report and scope:** Operations or Partner reports a fault; the service validates it, deduplicates overlapping reports and identifies affected bays.
+2. **Check or escalate:** Five bounded recovery streams evaluate simulated evidence. Deterministic safety gates decide which checks are permitted, lock hazardous cases and prepare a draft technician handoff when needed.
+3. **Repair and verify:** An assigned technician records evidence. Fresh verification must relate to the current repair. An authorized human reviewer confirms the exact eligible check; Operations closes only when all predicates pass.
+4. **Restore and record:** The authorized state change and bay restoration commit together. Independent semantic replay validates the SHA-256 audit trail. Drivers see eligible alternatives; allocation or custody changes update available stock without overriding recovery gates.
+
+Optional hosted models may rank prevalidated causes, but **the model cannot authorize a safety-sensitive state change**. All three workflows are local simulations; see the [challenge walkthroughs](docs/THREE-TRACKS.md).
+
+<h2 align="center">Interface Preview</h2>
+
+These iPhone-style and MacBook-style 3D device mockups show fresh Chromium captures of the local synthetic web interface after UI merge `fb0c8c7`. The screens are genuine browser captures placed inside rendered device frames, not standalone native apps, physical-device tests, production footage or real equipment data. The [preview index](docs/DEVICE-PREVIEWS.md) links each underlying raw capture.
+
+### Recovery and Operations
+
+<p align="center"><img width="92%" alt="Station Partner recovery workspace displayed on a rendered laptop" src="docs/assets/device-partner.webp"></p>
+
+<p align="center"><img width="92%" alt="Authenticated Operations workspace displayed on a rendered laptop" src="docs/assets/device-organization-ops.webp"></p>
+
+### Allocation and Custody
+
+<p align="center"><img width="92%" alt="Trip-fit battery allocation displayed on a rendered laptop" src="docs/assets/device-battery-allocation.webp"></p>
+
+<p align="center"><img width="420" alt="Battery custody workflow displayed on a rendered phone" src="docs/assets/device-battery-custody.webp"></p>
+
+### Guided Demo and Local Sign-in
+
+<p align="center"><img width="92%" alt="Fresh guided demo displayed on a rendered laptop" src="docs/assets/device-guided-demo-desktop.webp"></p>
+
+<p align="center">
+  <img width="420" alt="Guided demo displayed on a rendered phone" src="docs/assets/device-guided-demo-mobile.webp">
+  <img width="420" alt="Organization rehearsal sign-in displayed on a rendered phone" src="docs/assets/device-organization-login.webp">
+</p>
+
+<h2 align="center">Key Features</h2>
 
 | Feature | Implementation |
 |---|---|
@@ -33,7 +79,7 @@ StationPulse ties three synthetic workflows to one local inventory and audit tra
 | Explicit local configuration | Blank-key configuration template, redacted preflight, supported provider validation and offline demo startup; no credentials are required for the demonstration. |
 | Authenticated organization rehearsal | Explicit private configuration, locally provisioned role accounts, server-side session and authorization checks, separate protected simulation storage and no demo reset in the authenticated environment. |
 | Equipment assurance boundary | Blank private evidence index and read-only readiness checker that cannot issue a certificate, authorize equipment, or remove the independent assessor and operational approval requirements. |
-| Offline role workspaces | Responsive HTML, CSS, and JavaScript with a packaged DM Sans font. No external browser scripts, API keys, or npm dependencies required. |
+| Offline role workspaces | Responsive HTML, CSS, and JavaScript with packaged DM Sans and Source Code Pro fonts. No external browser scripts, API keys, or npm dependencies required. |
 
 <h2 align="center">Role Workspaces</h2>
 
@@ -255,6 +301,7 @@ See the [REST contract](docs/CONTRACT.md) for other state transitions, payloads,
 | [Configuration guide](docs/configuration.md) | Local settings, blank keys, validation, isolation and organizational adoption boundary |
 | [Demo runbook](docs/demo-runbook.md) | Isolated setup, recovery walkthrough, reset, verification and troubleshooting |
 | [Measured viewport results](docs/interface-visual-verification.json) | Synthetic role × viewport browser measurements |
+| [Device previews](docs/DEVICE-PREVIEWS.md) | Latest UI mockups and unframed browser captures |
 
 <h2 align="center">Boundaries</h2>
 
