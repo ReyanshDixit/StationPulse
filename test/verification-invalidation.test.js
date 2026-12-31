@@ -6,6 +6,8 @@ import { seedDatabase } from '../src/db/seed.js';
 import { executeCheck, runVerification, confirmClosure, closeIncident, recordRepairEvidence } from '../src/services/incident-service.js';
 import { simulateTelemetry } from '../src/services/station-service.js';
 import { evaluateClosureGate } from '../src/domain/closure-gate.js';
+import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 
 const partner={actor_role:'partner',actor_name:'Synthetic partner'};
 const ops={actor_role:'ops',actor_name:'Synthetic ops'};

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { initDatabase, verifyAuditChain, verifyAuditHistory, appendAuditEvent } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 import { allocateBattery, ALLOCATION_MODEL, estimateSyntheticRangeKm } from '../src/services/battery-allocation.js';
 import { batteryLedger, recordHandover } from '../src/services/battery-custody.js';
 import { simulateTelemetry } from '../src/services/station-service.js';

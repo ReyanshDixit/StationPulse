@@ -4,6 +4,8 @@ import { initDatabase, appendAuditEvent, verifyAuditChain, verifyAuditHistory } 
 import { seedDatabase } from '../src/db/seed.js';
 import { computeTelemetryFreshness, getDriverAlternatives, listStations, simulateTelemetry } from '../src/services/station-service.js';
 import { invokeTool } from '../src/agent/tools.js';
+import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 
 function fixture(t) {
   const db = initDatabase(':memory:'); seedDatabase(db); t.after(() => db.close()); return db;

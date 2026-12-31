@@ -5,6 +5,8 @@ import { createApp } from '../src/server/app.js';
 import { createApiMutationStore, handleApiRequest, MAX_BODY_BYTES } from '../src/server/routes.js';
 import { initDatabase, verifyAuditChain } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 
 function memoryDb(){
   const db=initDatabase(':memory:');

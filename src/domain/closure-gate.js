@@ -95,6 +95,11 @@ function evidenceStatus(db,incident,{nowMs=Date.now(),maxAgeMs=CONFIG.MAX_VERIFI
   const scope=Boolean(latest && latest.incident_id===incident.id && latest.station_id===incident.station_id && sameBayScope(incident.affected_bay_ids_json, latest.bay_ids_json) && latest.is_simulated===1);
   if (!scope) tech.push('Verification evidence does not match the complete simulated incident scope.');
   if (latest && latest.verification_mode && latest.verification_mode !== 'AUTO' && !isDemoMode()) tech.push('Forced verification evidence is not valid outside explicit offline demo mode.');
+  if (latest) {
+    const provenance = db.prepare(`SELECT payload_json FROM audit_events WHERE incident_id=? AND event_type IN ('VERIFICATION_REQUEST_RECORDED','VERIFICATION_PASSED')`).all(incident.id)
+      .some(row => { const payload = decode(row.payload_json); return payload?.verification_check_id === latest.id && payload?.mode === (latest.verification_mode || 'AUTO'); });
+    if (!provenance) tech.push('Verification evidence has no matching audited verification request.');
+  }
   const record=evaluateVerificationCheckRecord(latest,{nowMs,maxAgeMs});
   const expires=timestamp(latest?.expires_at);
   const fresh=record.fresh && finite(expires) && expires>=nowMs && expires>timestamp(latest?.observed_at);

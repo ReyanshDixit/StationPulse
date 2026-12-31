@@ -10,6 +10,7 @@ import { createApiMutationStore } from '../src/server/routes.js';
 import { createLocalHttpServer, createRateLimiter } from '../src/server/perimeter.js';
 
 CONFIG.LLM_PROVIDER='none';
+CONFIG.DEMO_MODE=true;
 CONFIG.OPENAI_API_KEY='';
 CONFIG.GEMINI_API_KEY='';
 const LOGICAL_ATTEMPTS=40000, HTTP_ATTEMPTS=256, HTTP_WORKERS=24, LOGICAL_BATCH=128;

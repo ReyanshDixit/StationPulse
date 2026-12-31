@@ -55,6 +55,7 @@ const staticErrors = Object.freeze({
   AUTH_SESSION_CAPACITY: 'Local session capacity reached; retry later.',
   REQUEST_ERROR: 'The request could not be completed.',
   VERIFICATION_MODE_REQUIRES_DEMO: 'Forced verification modes require explicit offline demo mode.',
+  TELEMETRY_PRESET_REQUIRES_DEMO: 'Telemetry presets require explicit offline demo mode or authenticated organization rehearsal.',
   INVALID_JSON: 'Request body must be a valid UTF-8 JSON object.',
   INVALID_CONTENT_TYPE: 'Content-Type must be application/json with UTF-8 encoding.',
   UNSUPPORTED_CONTENT_ENCODING: 'Compressed request bodies are not supported.',
@@ -429,6 +430,9 @@ export function createApiMutationStore({now=()=>performance.now()}={}) {
     peakBytes=Math.max(peakBytes,bytes);
     peakEntries=Math.max(peakEntries,entries.size);
     entry.promise=Promise.resolve().then(run).then(reply=>{
+      if (reply.body.includes('VERIFICATION_MODE_REQUIRES_DEMO')) {
+        bytes-=entry.bytes; entries.delete(digest); return reply;
+      }
       const size=Buffer.byteLength(reply.body,'utf8');
       bytes+=size-entry.bytes;
       entry.bytes=size;
@@ -560,7 +564,7 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
           const station=db.prepare('SELECT is_simulated FROM stations WHERE id=?').get(body.station_id);
           if (station && station.is_simulated!==1) throw createHttpError(403,'SIMULATION_SCOPE_DENIED');
         }
-        const result=simulateTelemetry(db,body);
+        const result=simulateTelemetry(db,body,{authenticated:Boolean(auth&&user)});
         if(auth)appendAuditEvent(db,{eventType:'AUTHENTICATED_SIMULATION_REQUEST',actorRole:user.role,actorName:user.username,payload:{station_id:result.station_id,telemetry_id:result.telemetry.id}});
         return result;
       }),201);
