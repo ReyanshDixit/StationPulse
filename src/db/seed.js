@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { CONFIG } from '../config.js';
 import { assertOutsidePublicPath } from '../shared/local-path-policy.js';
 import { assertSimulationStorage } from '../shared/organization-storage.js';
-import { initDatabase, appendAuditEvent, refreshStationStatus, safeJsonParse, verifyAuditChain, verifyAuditHistory, withTransaction } from './database.js';
+import { initDatabase, appendAuditEvent, refreshStationStatus, safeJsonParse, verifyAuditChain, verifyAuditHistory, withTransaction, withVerificationInsertPermit } from './database.js';
 
 function isoMinutesAgo(mins, base = Date.now()) {
   return new Date(base - mins * 60 * 1000).toISOString();
@@ -72,7 +72,7 @@ export function seedDatabase(db,{now=Date.now(),skipIfPopulated=true}={}) {
       if(!skipIfPopulated) throw new Error('Refusing to replace an existing valid simulation generation');
       return {seeded:false,reason:'already_populated',...validated};
     }
-    seedEmptyDatabase(db,now);
+    withVerificationInsertPermit(db,()=>seedEmptyDatabase(db,now));
     if(CONFIG.MODE==='organization')appendAuditEvent(db,{eventId:ORGANIZATION_EVENT_ID,eventType:ORGANIZATION_EVENT,actorRole:'system',actorName:'Organization Storage',payload:JSON.parse(ORGANIZATION_PAYLOAD),createdAt:new Date(now).toISOString()});
     const validated=validateSeededGeneration(db);
     if(validated.stations!==5||validated.incidents!==3||validated.audit_events!==(CONFIG.MODE==='organization'?16:15)) throw new Error('Seed scenario count validation failed');

@@ -10,6 +10,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 export const CONFIG = {
   ROOT_DIR,
   MODE: process.env.STATIONPULSE_MODE || 'simulation',
+  DEMO_MODE: process.env.STATIONPULSE_DEMO_MODE === 'true',
   AUTH_FILE: process.env.STATIONPULSE_AUTH_FILE || '',
   PUBLIC_DIR: path.join(ROOT_DIR, 'public'),
   DB_PATH: process.env.STATIONPULSE_DB_PATH || path.join(ROOT_DIR, 'data', 'stationpulse.db'),
@@ -47,6 +48,8 @@ for (const name of ["MAX_TELEMETRY_AGE_MS", "MAX_VERIFICATION_CHECK_AGE_MS", "DU
 }
 
 if (!['simulation', 'organization'].includes(CONFIG.MODE)) throw new Error('Invalid STATIONPULSE_MODE: use simulation or organization.');
+if (process.env.STATIONPULSE_DEMO_MODE !== undefined && !['true', 'false'].includes(process.env.STATIONPULSE_DEMO_MODE)) throw new Error('Invalid STATIONPULSE_DEMO_MODE: use true or false.');
+if (CONFIG.MODE === 'organization' && CONFIG.DEMO_MODE) throw new Error('Demo mode cannot be enabled in organization mode.');
 if (CONFIG.MODE === 'simulation') {
   if (CONFIG.AUTH_FILE) throw new Error('Organization account file requires explicit organization mode.');
   assertSimulationStorage(CONFIG.DB_PATH);
@@ -73,4 +76,8 @@ export function getConfiguredProvider() {
 export function getConfiguredEngineName() {
   const provider = getConfiguredProvider();
   return provider === 'none' ? 'deterministic-fallback' : `llm-${provider}`;
+}
+
+export function isDemoMode() {
+  return CONFIG.MODE === 'simulation' && CONFIG.DEMO_MODE === true && String(CONFIG.LLM_PROVIDER || 'none').toLowerCase() === 'none';
 }

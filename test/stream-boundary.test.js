@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 import { initDatabase, appendAuditEvent, verifyAuditChain, verifyAuditHistory } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { runTriageOrchestration, runDiagnosticsAfterCheck } from '../src/agent/orchestrator.js';

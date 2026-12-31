@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 export async function startDemo() {
   if (process.env.STATIONPULSE_MODE === 'organization' || process.env.STATIONPULSE_AUTH_FILE) throw new Error('Organization configuration cannot be used by the demo launcher. Use an independent simulation configuration.');
   process.env.STATIONPULSE_LLM_PROVIDER = 'none';
+  process.env.STATIONPULSE_DEMO_MODE = 'true';
   process.env.OPENAI_API_KEY = '';
   process.env.GEMINI_API_KEY = '';
   const { CONFIG } = await import('../src/config.js');
@@ -11,6 +12,7 @@ export async function startDemo() {
   loopbackBindHost(CONFIG.HOST);
   if (!Number.isInteger(CONFIG.PORT) || CONFIG.PORT < 0 || CONFIG.PORT > 65535) throw new Error('Invalid local demo port.');
   CONFIG.LLM_PROVIDER = 'none';
+  CONFIG.DEMO_MODE = true;
   CONFIG.OPENAI_API_KEY = '';
   CONFIG.GEMINI_API_KEY = '';
   const generation = createFreshDemoGeneration(CONFIG.DB_PATH);

@@ -5,6 +5,8 @@ import { seedDatabase } from '../src/db/seed.js';
 import { TOOL_DEFINITIONS, invokeTool } from '../src/agent/tools.js';
 import { validateSchema } from '../src/shared/schemas.js';
 import contract from '../docs/recovery-contract.json' with { type: 'json' };
+import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 
 const id='inc_seed_1001';
 const station='STN-NCR-01';

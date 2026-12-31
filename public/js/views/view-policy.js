@@ -62,6 +62,7 @@ export function deriveViewPolicy(bundle,role,now=Date.now(),authenticatedUser=nu
     canStartRepair:mutationsAllowed&&isTech&&assigned&&['TECH_ASSIGNED','AWAITING_REPAIR'].includes(inc.state)&&transitions.includes('IN_REPAIR'),
     canRepair:mutationsAllowed&&isTech&&assigned&&['IN_REPAIR','AWAITING_REPAIR','VERIFYING'].includes(inc.state),
     canVerify:mutationsAllowed&&inc.state==='VERIFYING'&&((isPartner&&!inc.safety_locked&&!handoff)||(isTech&&assigned)),
+    canForceVerify:mutationsAllowed&&bundle?.demo_mode===true&&inc.state==='VERIFYING'&&((isPartner&&!inc.safety_locked&&!handoff)||(isTech&&assigned)),
     canEscalate:mutationsAllowed&&isOps&&transitions.includes('ESCALATED'),
     canClose:Boolean(mutationsAllowed&&isOps&&inc.state==='VERIFIED'&&exactId&&exactApproval&&proofFresh&&bundle?.closure_gate?.allowed===true&&CLOSURE_PREDICATES.every(key=>bundle.closure_gate.checks?.[key]===true)),
   };

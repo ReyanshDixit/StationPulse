@@ -87,7 +87,7 @@ export function demoDestination(index) {
 
 export function guidedDemoStatus(health) {
   if (health?.status !== 'ok' || health?.mode !== 'simulation') return 'unavailable';
-  if (health.engine !== 'deterministic-fallback') return 'provider';
+  if (health.engine !== 'deterministic-fallback' || health.demo_mode !== true) return 'provider';
   if (!isAuditValid(health.audit_chain)) return 'blocked';
   return 'ready';
 }

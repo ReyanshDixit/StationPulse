@@ -1,4 +1,4 @@
-import { CONFIG } from '../config.js';
+import { CONFIG, isDemoMode } from '../config.js';
 import {
   appendAuditEvent,
   generateId,
@@ -132,6 +132,7 @@ function hydrateVerificationCheck(row, nowMs = Date.now()) {
     current_a: row.current_a,
     temp_c: row.temp_c,
     result: row.result,
+    verification_mode: row.verification_mode || 'AUTO',
     failure_reasons: safeJsonParse(row.failure_reasons_json, []),
     performed_by_role: row.performed_by_role,
     performed_by_name: row.performed_by_name,
@@ -569,6 +570,7 @@ export function getIncidentBundle(db, idOrCode, { nowMs = Date.now() } = {}) {
     check_executions: checkExecutions,
     approved_checks: approvedChecks,
     verification_checks: verificationChecks,
+    demo_mode: isDemoMode(),
     human_confirmations: humanConfirmations,
     handoffs,
     agent_runs: agentRuns,
@@ -1328,11 +1330,11 @@ function recordRepairEvidenceInternal(db, idOrCode, payload) {
   return { evidence, incident: hydrateIncident(updated) };
 }
 
-export function runVerification(db,idOrCode,payload) {
-  return withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return runVerificationInternal(db,idOrCode,payload); });
+export function runVerification(db,idOrCode,payload,{requestId=null}={}) {
+  return withTransaction(db,()=>{ if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409,'AUDIT_CHAIN_INVALID','Audit integrity or semantic history check failed'); return runVerificationInternal(db,idOrCode,payload,{requestId}); });
 }
 
-function runVerificationInternal(db, idOrCode, payload) {
+function runVerificationInternal(db, idOrCode, payload, {requestId=null}={}) {
   assertValid(SCHEMAS.runVerification, payload, 'runVerification');
   assertSyntheticPayload(payload);
   const row = findIncidentRow(db, idOrCode);
@@ -1361,6 +1363,7 @@ function runVerificationInternal(db, idOrCode, payload) {
     actorName: payload.actor_name,
     mode: payload.mode || 'AUTO',
     note: payload.note || '',
+    requestId,
   });
 
   const afterRow = db.prepare('SELECT * FROM incidents WHERE id = ?').get(row.id);

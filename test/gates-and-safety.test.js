@@ -13,7 +13,7 @@ import {
   evaluateVerificationGate,
   evaluateClosureGate,
 } from '../src/domain/closure-gate.js';
-import { initDatabase } from '../src/db/database.js';
+import { initDatabase, withVerificationInsertPermit } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 
 function isoMinutesAgo(mins, baseMs = Date.now()) {
@@ -206,14 +206,14 @@ describe('Verification & Closure Gates', () => {
           'Test pre-repair pass', 'Testing check age vs repair log', 'ops', 'Tester', 0, ?, ?)
       `).run(incId, isoMinutesAgo(30, nowMs), isoMinutesAgo(2, nowMs));
 
-      db.prepare(`
+      withVerificationInsertPermit(db, () => db.prepare(`
         INSERT INTO verification_checks (
           id, incident_id, station_id, bay_ids_json, health_ok, charge_cycle_ok, soh_ok,
           voltage_v, current_a, temp_c, result, performed_by_role, performed_by_name,
           is_simulated, observed_at, expires_at
         ) VALUES ('ver_pre_repair', ?, 'STN-NCR-04', '["B1"]', 1, 1, 1, 58.2, 14.0, 30.0, 'PASS',
           'technician', 'Arjun Mehta', 1, ?, ?)
-      `).run(incId, isoMinutesAgo(8, nowMs), new Date(nowMs + 7 * 60 * 1000).toISOString());
+      `).run(incId, isoMinutesAgo(8, nowMs), new Date(nowMs + 7 * 60 * 1000).toISOString()));
 
       db.prepare(`
         INSERT INTO evidence (id, incident_id, type, actor_role, actor_name, summary, payload_json, created_at)
@@ -236,7 +236,7 @@ describe('Verification & Closure Gates', () => {
       const incId = 'inc_test_closure_gate';
       const insertInc = (state = 'VERIFIED', safetyLocked = 0) => {
         db.prepare('DELETE FROM human_confirmations WHERE incident_id = ?').run(incId);
-        db.prepare('DELETE FROM verification_checks WHERE incident_id = ?').run(incId);
+        withVerificationInsertPermit(db, () => db.prepare('DELETE FROM verification_checks WHERE incident_id = ?').run(incId));
         db.prepare('DELETE FROM evidence WHERE incident_id = ?').run(incId);
         db.prepare('DELETE FROM incidents WHERE id = ?').run(incId);
         db.prepare(`
@@ -250,7 +250,7 @@ describe('Verification & Closure Gates', () => {
       };
 
       const insertVer = ({ id = 'ver_cg_1', result = 'PASS', voltage = 58.1, current = 14.0, temp = 30.0, ageMin = 2 } = {}) => {
-        db.prepare(`
+        withVerificationInsertPermit(db, () => db.prepare(`
           INSERT INTO verification_checks (
             id, incident_id, station_id, bay_ids_json, health_ok, charge_cycle_ok, soh_ok,
             voltage_v, current_a, temp_c, result, performed_by_role, performed_by_name,
@@ -267,7 +267,7 @@ describe('Verification & Closure Gates', () => {
           result,
           isoMinutesAgo(ageMin, nowMs),
           new Date(nowMs + 15 * 60 * 1000).toISOString()
-        );
+        ));
       };
 
       const insertConfirm = ({ id = 'cnf_cg_1', verId = 'ver_cg_1', role = 'partner', decision = 'APPROVE', attestation = 1 } = {}) => {

@@ -10,6 +10,8 @@ import { renderIncidentDetailView } from '../public/js/views/incident-detail.js'
 import { renderPartnerView } from '../public/js/views/partner.js';
 import { renderTechView } from '../public/js/views/tech.js';
 import { renderDriverView } from '../public/js/views/driver.js';
+import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 
 function dbFor(t){const db=initDatabase(':memory:');seedDatabase(db);t.after(()=>db.close());return db;}
 const partner={actor_role:'partner',actor_name:'Synthetic partner'};
