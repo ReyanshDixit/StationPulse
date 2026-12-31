@@ -1808,7 +1808,7 @@ table.data-table tbody td { padding: var(--space-2) var(--space-3); }
 .workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 1440px; margin-inline: auto; min-height: calc(100vh - 58px); }
 .workspace-layout > .app-main { min-width: 0; }
 .workspace-layout .track-tabs { margin: 0; width: 100%; padding: var(--space-3) var(--space-3) 0; align-self: start; }
-.workspace-layout .track-tab { text-align: left; border-radius: var(--radius-sm); }
+.workspace-layout .track-tab { text-align: left; border-radius: var(--radius-primary); }
 .audit-verification { background: transparent; display: inline-flex; gap: var(--space-1); align-items: center; color: var(--ink-secondary); }
 .audit-verification.is-invalid { color: var(--danger); }
 #guided-demo-btn { background: transparent; color: var(--accent); }
