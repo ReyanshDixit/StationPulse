@@ -43,7 +43,12 @@ was published, deployed, or submitted.
   hardware, full WCAG audit.
 - Production capacity/SLA (local load observation in
   `docs/load-evidence.json` only), distributed deployment, disaster
-  recovery, live public deployment.
+  recovery.
+- **Public deployment: BLOCKED, awaiting approval inputs** — a real
+  public host, a named approver, and a chosen platform have not been
+  supplied. No deploy, account creation, or cost has been incurred.
+  Loopback-only defaults and the human approval contract
+  (`docs/deployment-approval-contract.md`) remain in place.
 - Vendor IdP interop and identity lifecycle (OIDC code+PKCE and
   tenant registry + per-tenant DB separation verified in tests; OIDC
   verified against a local mock IdP in

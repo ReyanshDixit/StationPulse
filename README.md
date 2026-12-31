@@ -24,6 +24,10 @@ git clone https://github.com/ReyanshDixit/StationPulse.git && cd StationPulse &&
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000) in your browser and select **Demo mode**. No API keys or dependency installation required.
 
+<h2 align="center">Deployment Status</h2>
+
+This repository is a locally runnable hackathon demo prototype. It is not verified for public production exposure. Production deployment is gated behind the human approval contract in `docs/deployment-approval-contract.md` and requires a real public host, a named approver, a chosen platform, organization-mode accounts, demo and FORCE modes off, provider set to none, and a provenance key on a separate secret mount. Public deployment is currently blocked awaiting those approval inputs; loopback-only defaults remain unchanged.
+
 <h2 align="center">The Problem</h2>
 
 When an EV swap station loses service, drivers can arrive to find no charged pack, partners may not know which checks are permitted, and technicians receive incomplete evidence. Restoring a bay too early can create further risk. Allocation and custody add another challenge: an unsuitable battery can interrupt a trip, while an unexplained handover can become a dispute without reliable records.
