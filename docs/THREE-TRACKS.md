@@ -57,7 +57,15 @@ The first exercises Track 1 and Track 2 via actual loopback HTTP on an in-memory
 
 ## Compact interface preview
 
-[Allocation, desktop](assets/battery-allocation-1440.png) · [Custody, mobile](assets/battery-custody-320.png) · [Partner, desktop](assets/partner-1440.png). Screenshots depict synthetic local demo records only.
+The current interface is shown in rendered device mockups using genuine local Chromium captures from UI merge `fb0c8c7`. These are synthetic demo records, not native apps or physical-device tests. See the [preview index](DEVICE-PREVIEWS.md) for the unframed screenshots.
+
+![Allocation on a rendered laptop](assets/device-battery-allocation.webp)
+
+<p align="center"><img width="420" alt="Custody on a rendered phone" src="assets/device-battery-custody.webp"></p>
+
+![Partner recovery on a rendered laptop](assets/device-partner.webp)
+
+The figures above update presentation only; the following verification section remains the historical result for its frozen implementation.
 
 ## Local verification
 

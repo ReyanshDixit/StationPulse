@@ -23,9 +23,11 @@ The [deployment runbook](organization-deployment.md), [configuration guide](conf
 - `node scripts/check-equipment-readiness.mjs`: expected exit 1, 18 empty fields, `certificate_verified: false`, `hardware_enabled: false`, `production_ready: false` (not a failing software test). Invalid indices fail closed with exit 2; no exit code certifies actual equipment.
 - Independent verifier PASS, frozen 109-file source/evidence fingerprint before and after `a49e69a93f7dbfa9a8e7cafc4f6e85f54757ac1a94c116f3b48caed8bb916b15`; this verification report and documentation refinements are added afterwards. No real credentials, private user data, external provider traffic, or equipment used. Hosted Node 22/24 exact-head checks required before merge.
 
-| Mobile login (no credentials populated) | Operations role (synthetic authenticated browser fixture) |
-|---|---|
-| ![Mobile organization sign-in](assets/organization-login-mobile.png) | ![Authenticated Operations screen](assets/organization-ops-desktop.png) |
+The presentation previews below use fresh Chromium captures from UI merge `fb0c8c7` and rendered device frames. The login uses blank credential inputs and Operations uses a synthetic authenticated browser fixture. The verification results above remain historical; neither preview proves native-device or production deployment compatibility. See [unframed captures](DEVICE-PREVIEWS.md).
+
+![Authenticated Operations on a rendered laptop](assets/device-organization-ops.webp)
+
+<p align="center"><img width="420" alt="Organization rehearsal login on a rendered phone" src="assets/device-organization-login.webp"></p>
 
 ## Production promotion: blocked
 
