@@ -13,7 +13,7 @@ import {
   evaluateVerificationGate,
   evaluateClosureGate,
 } from '../src/domain/closure-gate.js';
-import { initDatabase, withVerificationInsertPermit } from '../src/db/database.js';
+import { initDatabase, withVerificationInsertPermit, appendAuditEvent } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 
 function isoMinutesAgo(mins, baseMs = Date.now()) {
@@ -268,6 +268,7 @@ describe('Verification & Closure Gates', () => {
           isoMinutesAgo(ageMin, nowMs),
           new Date(nowMs + 15 * 60 * 1000).toISOString()
         ));
+        appendAuditEvent(db, { incidentId: incId, eventType: 'VERIFICATION_REQUEST_RECORDED', fromState: 'VERIFIED', toState: 'VERIFIED', actorRole: 'agent', actorName: 'Verification Stream', payload: { verification_check_id: id, mode: 'AUTO' } });
       };
 
       const insertConfirm = ({ id = 'cnf_cg_1', verId = 'ver_cg_1', role = 'partner', decision = 'APPROVE', attestation = 1 } = {}) => {

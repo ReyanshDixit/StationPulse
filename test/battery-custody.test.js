@@ -5,6 +5,8 @@ import { seedDatabase } from '../src/db/seed.js';
 import { estimateSyntheticRangeKm } from '../src/services/battery-allocation-policy.js';
 import { simulateTelemetry } from '../src/services/station-service.js';
 import { allocateCustody, batteryLedger, getCustody, recordHandover, openBatteryCase, addCaseEvidence, respondBatteryCase, closeBatteryCase } from '../src/services/battery-custody.js';
+import { CONFIG } from '../src/config.js';
+CONFIG.DEMO_MODE = true;
 
 const ops={actor_role:'ops',actor_name:'demo-ops'};
 const partner={actor_role:'partner',actor_name:'demo-partner'};

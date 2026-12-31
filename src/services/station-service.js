@@ -1,4 +1,4 @@
-import { CONFIG } from '../config.js';
+import { CONFIG, isDemoMode } from '../config.js';
 import { appendAuditEvent, generateId, verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
 import { computeTelemetryFreshness, driverEligibility } from './driver-eligibility.js';
 export { computeTelemetryFreshness } from './driver-eligibility.js';
@@ -281,7 +281,10 @@ export function getDriverAlternatives(db, originStationId, { minChargedBatteries
   };
 }
 
-export function simulateTelemetry(db, payload, { nowMs = Date.now() } = {}) {
+export function simulateTelemetry(db, payload, { nowMs = Date.now(), authenticated = false } = {}) {
+  if (CONFIG.MODE === 'simulation' && !authenticated && !isDemoMode()) {
+    throw createHttpError(403, 'TELEMETRY_PRESET_REQUIRES_DEMO', 'Telemetry presets require explicit offline demo mode or authenticated organization rehearsal.');
+  }
   return withTransaction(db, () => {
   if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw createHttpError(409, 'AUDIT_CHAIN_INVALID', 'Audit integrity or semantic history check failed');
   assertValid(SCHEMAS.simulateTelemetry, payload, 'simulateTelemetry');

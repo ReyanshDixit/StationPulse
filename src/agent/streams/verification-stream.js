@@ -56,7 +56,7 @@ export function runVerificationStreamCore(
   }
 
   const verificationCheck = toolRes.output;
-  if(actorRole!=='agent') appendAuditEvent(db,{incidentId:incident.id,eventType:'VERIFICATION_REQUEST_RECORDED',fromState:incident.state,toState:incident.state,actorRole,actorName,payload:{verification_check_id:verificationCheck.id,mode,note},createdAt:new Date().toISOString()});
+  appendAuditEvent(db,{incidentId:incident.id,eventType:'VERIFICATION_REQUEST_RECORDED',fromState:incident.state,toState:incident.state,actorRole,actorName,payload:{verification_check_id:verificationCheck.id,mode,note},createdAt:new Date().toISOString()});
 
   const gate = evaluateVerificationGate(db, incident, { nowMs: Date.now() });
 
