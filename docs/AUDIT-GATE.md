@@ -34,11 +34,13 @@ was published, deployed, or submitted.
 
 ## Explicitly unverified
 
-- Live Ollama inference and hosted-model compatibility (fixtures only).
-- Browser contrast/viewport at current HEAD (historical at `fb0c8c7`;
-  static token contrast test only).
+- Hosted-model compatibility (live Ollama verified at `a07647a`,
+  `docs/local-advisory-evidence.json`).
+- Full WCAG audit and native phone hardware (browser contrast/viewport
+  measured at `a07647a`: 16/16 cells, 1,940 probes, min 4.6:1).
 - Physical equipment, phone hardware, full WCAG audit.
 - Production capacity/SLA, distributed deployment, disaster recovery.
 - SSO/MFA, tenant isolation, custody anchoring, equipment certification.
-- Database-file writer who also forges hash-chained audit history:
-  filesystem access is the trust boundary.
+- Database-file writer in unkeyed mode; keyed mode (required deployed)
+  HMACs verification/audit rows and anchors the audit head externally,
+  so forged history fails closed without the key file.

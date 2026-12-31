@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS verification_checks (
   note TEXT,
   is_simulated INTEGER NOT NULL DEFAULT 1,
   verification_mode TEXT NOT NULL DEFAULT 'AUTO' CHECK (verification_mode IN ('AUTO','FORCE_PASS','FORCE_FAIL','FORCE_STALE')),
+  provenance_mac TEXT,
   observed_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
@@ -201,6 +202,7 @@ CREATE TABLE IF NOT EXISTS audit_events (
   payload_json TEXT NOT NULL,
   prev_hash TEXT NOT NULL,
   event_hash TEXT NOT NULL,
+  event_mac TEXT,
   created_at TEXT NOT NULL
 );
 

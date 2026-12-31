@@ -1,0 +1,16 @@
+{
+  "measured_at_commit": "a07647a83e56b2edfd5280e1e4e37656b3f4f2c6",
+  "ollama_version": "0.40.26",
+  "model": "qwen3:0.6b",
+  "model_digest": "7df6b6e09427a769808717c0a93cadc4ae99ed4eb8bf5ca557c90846becea435",
+  "engine": "llm-ollama-advisory",
+  "model_calls": 2,
+  "evidence_steps": 1,
+  "cited_evidence_ref": "E1",
+  "evidence_log_verified": true,
+  "ui_advisory_visible": true,
+  "closure_denied": true,
+  "audit_chain_valid": true,
+  "elapsed_ms": 12059,
+  "note": "Live local inference on CPU, loopback only. First cold run timed out at 15s ceiling and fell back deterministically; warm run passed."
+}

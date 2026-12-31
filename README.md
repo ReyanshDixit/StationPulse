@@ -290,8 +290,8 @@ The rescan also bounded incident detail history by record count and bytes withou
 | Deployment adapter | Proven locally, not deployed | Approval contract + `test/deployment-adapter.test.js`; no public deployment performed |
 | Adapter failure events, request IDs, metrics | Proven at current HEAD | `test/observability.test.js`, `GET /api/metrics` |
 | Capacity admission model | Re-measured at `0c53440` | `docs/capacity-evidence.json` candidate block (linux/x64, Node v24.22.1); logical model, not an SLA |
-| Browser contrast/viewport (5.58:1, 16/16 cells) | Historical, not re-measured at HEAD | Measured at `fb0c8c7` on Mac Chromium; newer UI covered by tests only. Re-measure: `CHROMIUM_BIN=/path/to/chromium node scripts/verify-role-ui.mjs` |
-| Live Ollama / hosted model inference | Unverified | Fixtures only; no live model run in the audit environment |
+| Browser contrast/viewport | Proven at `a07647a` | Chromium headless shell: 16/16 cells, 1,940 probes, min 4.6:1, zero issues/overflow/exceptions/external (`docs/interface-visual-verification.json`). Not full WCAG/native-device |
+| Live Ollama inference | Proven at `a07647a` | Ollama 0.40.26, `qwen3:0.6b`, engine `llm-ollama-advisory`, 2 calls, cited E1, closure denied, audit valid (`docs/local-advisory-evidence.json`). Hosted inference unverified |
 | Physical equipment, production capacity, SSO/tenant isolation, custody anchoring | Unverified / out of scope | Simulation-only prototype; see Boundaries below |
 
 <h2 align="center">API &amp; Verification</h2>
