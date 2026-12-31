@@ -380,6 +380,7 @@ export async function renderOpsView(container, ctx) {
                 <span class="incident-meta text-xs muted">
                   <span>Bays <span class="mono">${escapeHtml(bays.join(', ') || '—')}</span></span>
                   <span class="tabular">${escapeHtml(capacity)} swaps/hr</span>
+                  ${severityClass === 'critical' ? '' : `<span class="severity-label" aria-hidden="true" title="${escapeHtml(severityClass[0].toUpperCase()+severityClass.slice(1))} severity"></span>`}
                   <span class="mono">${escapeHtml(inc.code)}</span>
                   <span>${escapeHtml(category)}</span>
                   <span>${escapeHtml(age)}</span>
@@ -515,7 +516,7 @@ export async function renderOpsView(container, ctx) {
               : ''
           }
           <div class="panel-body panel-body--flush">
-            <div class="table-wrap">
+            <div class="table-wrap" role="region" aria-label="Audit events" tabindex="0">
               <table class="data-table">
                 <thead>
                   <tr>

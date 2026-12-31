@@ -141,7 +141,7 @@ export function formatErrorDetails(err) {
   return [typeof d === 'string' ? d : JSON.stringify(d)];
 }
 
-export function renderErrorBanner(err, title = 'Action Rejected') {
+export function renderErrorBanner(err, title = 'Action rejected') {
   if (!err) return '';
   const message = typeof err === 'string' ? err : err.message || 'Unknown error';
   const code = typeof err === 'object' && err.code ? err.code : '';
@@ -165,15 +165,19 @@ export function renderErrorBanner(err, title = 'Action Rejected') {
   `;
 }
 
+function statusLabel(value) {
+  return String(value).replaceAll('_', ' ').toLowerCase().replace(/^./, char => char.toUpperCase());
+}
+
 export function stateBadge(state) {
   const s = String(state || 'REPORTED');
-  const label = STATE_LABELS[s] || s;
+  const label = statusLabel(STATE_LABELS[s] || s);
   let tone = 'neutral';
   if (s === 'ESCALATED') tone = 'danger';
   else if (s === 'CLOSED' || s === 'VERIFIED') tone = 'emerald';
   else if (s === 'TECH_ASSIGNED' || s === 'IN_REPAIR' || s === 'VERIFYING') tone = 'info';
   else if (s === 'GUIDED_CHECKS' || s === 'NEEDS_INFO' || s === 'AWAITING_REPAIR') tone = 'amber';
-  return `<span class="badge badge--${tone}">${escapeHtml(label)}</span>`;
+  return `<span class="badge badge-status badge--${tone}">${escapeHtml(label)}</span>`;
 }
 
 export function severityBadge(severity) {
@@ -182,7 +186,7 @@ export function severityBadge(severity) {
   if (s === 'CRITICAL') tone = 'danger';
   else if (s === 'HIGH') tone = 'amber';
   else if (s === 'MEDIUM') tone = 'info';
-  return `<span class="badge badge--${tone} badge--mono">${escapeHtml(s)}</span>`;
+  return `<span class="badge badge-status badge--${tone}" data-status="${escapeHtml(s)}">${escapeHtml(statusLabel(s))}</span>`;
 }
 
 export function stationStatusBadge(status) {
@@ -190,7 +194,7 @@ export function stationStatusBadge(status) {
   let tone = s === 'ONLINE' ? 'emerald' : 'neutral';
   if (s === 'OFFLINE') tone = 'danger';
   else if (s === 'DEGRADED' || s === 'PARTIAL') tone = 'amber';
-  return `<span class="badge badge--${tone} badge--mono">${escapeHtml(s)}</span>`;
+  return `<span class="badge badge-status badge--${tone}" data-status="${escapeHtml(s)}">${escapeHtml(statusLabel(s))}</span>`;
 }
 
 export function freshnessBadge(isFresh, ageMinutes, labelOverride = null) {
@@ -200,9 +204,9 @@ export function freshnessBadge(isFresh, ageMinutes, labelOverride = null) {
     ageText = ` · ${n < 10 ? n.toFixed(1) : Math.round(n)}m old`;
   }
   if (isFresh === true) {
-    return `<span class="badge badge--emerald badge--mono">${escapeHtml(labelOverride || 'FRESH')}${escapeHtml(ageText)}</span>`;
+    return `<span class="badge badge-status badge--emerald">${escapeHtml(labelOverride || 'Fresh')}${escapeHtml(ageText)}</span>`;
   }
-  return `<span class="badge badge--amber badge--mono">${escapeHtml(labelOverride || 'STALE')}${escapeHtml(ageText)}</span>`;
+  return `<span class="badge badge-status badge--amber">${escapeHtml(labelOverride || 'Stale')}${escapeHtml(ageText)}</span>`;
 }
 
 export function priorityBadge(priority) {
@@ -210,7 +214,7 @@ export function priorityBadge(priority) {
   let tone = 'info';
   if (p === 'P1_SAFETY') tone = 'danger';
   else if (p === 'P2_URGENT') tone = 'amber';
-  return `<span class="badge badge--${tone} badge--mono">${escapeHtml(p)}</span>`;
+  return `<span class="badge badge-status badge--${tone}" data-status="${escapeHtml(p)}">${escapeHtml(({P1_SAFETY:'P1 safety',P2_URGENT:'P2 urgent',P3_STANDARD:'P3 standard'})[p] || statusLabel(p))}</span>`;
 }
 
 export function toast(message, { type = 'success', durationMs = 4500 } = {}) {
@@ -328,12 +332,12 @@ export function renderStationBayTiles(bays = []) {
       const status = String(b.status || 'UNKNOWN').toUpperCase();
       const shortState =
         status === 'LOCKED_SAFETY'
-          ? 'LOCKED'
+          ? 'Locked'
           : status === 'UNAVAILABLE'
-            ? 'DOWN'
+            ? 'Down'
             : status === 'AVAILABLE'
-              ? 'OK'
-              : status;
+              ? 'Available'
+              : statusLabel(status);
       return `
         <div class="bay-tile bay-tile--${escapeHtml(status)}" title="${escapeHtml(`${code}: ${status}${b.status_reason ? ' — ' + b.status_reason : ''}`)}">
           <div class="bay-tile__code">${code}</div>
