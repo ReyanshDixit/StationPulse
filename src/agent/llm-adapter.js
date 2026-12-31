@@ -16,6 +16,12 @@ export const ADAPTER_LIMITS = Object.freeze({
   tokens: 256,
   parallel: 2,
   timeoutCeilingMs: 15000,
+  // Adaptive local advisory caps: at most three model calls (select, decide,
+  // finalize) and two distinct read-only evidence tools, all inside the one
+  // shared deadline and the existing per-request byte/token bounds.
+  localModelCalls: 3,
+  localEvidenceTools: 2,
+  localTokensPerCall: 96,
 });
 
 const CAUSE_LABELS = new Set([
@@ -313,13 +319,13 @@ function validateLocalEvidence(tool, observed, rankInput) {
   return JSON.parse(json);
 }
 
-async function askLocalModel(instructions, data, schema, signal) {
+async function askLocalModel(instructions, data, schema, signal, alternateSchema = null) {
   const body = JSON.stringify({
     model: LOCAL_RECOVERY_MODEL,
     stream: false,
     think: false,
     format: schema,
-    options: { temperature: 0, num_predict: 96, num_ctx: 1536 },
+    options: { temperature: 0, num_predict: ADAPTER_LIMITS.localTokensPerCall, num_ctx: 1536 },
     keep_alive: '60s',
     messages: [{ role: 'system', content: instructions }, { role: 'user', content: JSON.stringify(data) }],
   });
@@ -335,7 +341,15 @@ async function askLocalModel(instructions, data, schema, signal) {
   }
   let proposal;
   try { proposal = JSON.parse(raw); } catch { throw adapterError('PROVIDER_PROPOSAL_INVALID'); }
-  return validateProposal(schema, proposal);
+  try {
+    return validateProposal(schema, proposal);
+  } catch (err) {
+    // Backwards compatibility: a pre-adaptive finalize proposal (cause/check/
+    // evidence_ref only) remains valid. Any extra or unknown field still
+    // fails both strict schemas.
+    if (!alternateSchema) throw err;
+    return validateProposal(alternateSchema, proposal);
+  }
 }
 
 async function runLocalRecoveryLoop(rankInput, data, readEvidence) {
@@ -355,29 +369,87 @@ async function runLocalRecoveryLoop(rankInput, data, readEvidence) {
       }, timeout);
     });
     const run = async () => {
-      const selection = await askLocalModel(
+      // Evidence steps are server-tracked: the model only ever returns
+      // indexes and an E1/E2 citation. Tool names, arguments, scope and the
+      // audited invocation IDs all come from StationPulse, never the model.
+      const steps = [];
+      let modelCalls = 0;
+      const readStep = tool => {
+        if (controller.signal.aborted) throw adapterError('PROVIDER_TIMEOUT');
+        if (!LOCAL_RECOVERY_TOOLS.includes(tool) || steps.length >= ADAPTER_LIMITS.localEvidenceTools ||
+            steps.some(step => step.tool === tool)) {
+          throw adapterError('PROVIDER_PROPOSAL_INVALID');
+        }
+        const observed = readEvidence(tool);
+        const evidence = validateLocalEvidence(tool, observed, rankInput);
+        if (steps.some(step => step.invocation_id === observed.invocation_id)) {
+          throw adapterError('PROVIDER_EVIDENCE_UNAVAILABLE');
+        }
+        const step = { ref: `E${steps.length + 1}`, tool, invocation_id: observed.invocation_id, evidence };
+        steps.push(step);
+        return step;
+      };
+      const ask = async (...args) => {
+        if (controller.signal.aborted) throw adapterError('PROVIDER_TIMEOUT');
+        if (++modelCalls > ADAPTER_LIMITS.localModelCalls) throw adapterError('PROVIDER_PROPOSAL_INVALID');
+        const proposal = await askLocalModel(...args);
+        if (controller.signal.aborted) throw adapterError('PROVIDER_TIMEOUT');
+        return proposal;
+      };
+      const selection = await ask(
         'Select one useful read-only evidence tool for this synthetic incident. Return only its zero-based tool_index. No commands or new tools.',
         { category: rankInput.category, tools: LOCAL_RECOVERY_TOOLS },
         strictObject({ tool_index: indexSchema(LOCAL_RECOVERY_TOOLS.length) }),
         controller.signal,
       );
-      if (controller.signal.aborted) throw adapterError('PROVIDER_TIMEOUT');
-      const tool = LOCAL_RECOVERY_TOOLS[selection.tool_index];
-      const observed = readEvidence(tool);
-      const evidence = validateLocalEvidence(tool, observed, rankInput);
-      const proposal = await askLocalModel(
-        'This is a synthetic diagnosis, not an equipment instruction. Use the read-only evidence E1 to prioritize one existing cause and one approved check. Return only cause_index, check_index and evidence_ref E1. Never propose a write, dispatch or closure.',
+      const first = readStep(LOCAL_RECOVERY_TOOLS[selection.tool_index]);
+      const finalizeSchema = refs => strictObject({
+        cause_index: indexSchema(rankInput.options.length),
+        check_index: indexSchema(rankInput.approved_check_ids.length),
+        evidence_ref: { type: 'string', enum: refs },
+      });
+      const decision = await ask(
+        'This is a synthetic diagnosis, not an equipment instruction. If read-only evidence E1 is sufficient, return action_index 0 and prioritize one existing cause and one approved check citing E1. Only if E1 is insufficient, return action_index 1 and next_tool_index for one different read-only evidence tool from tools. Return indexes only. Never propose a write, dispatch, approval or closure.',
         {
           category: rankInput.category,
           cause_options: rankInput.options,
           check_options: rankInput.approved_check_ids,
-          evidence_ref: 'E1',
-          evidence_tool: tool,
-          evidence,
+          evidence_ref: first.ref,
+          evidence_tool: first.tool,
+          evidence: first.evidence,
+          tools: LOCAL_RECOVERY_TOOLS,
+          actions: ['finalize', 'request_more_evidence'],
         },
-        strictObject({ cause_index: indexSchema(rankInput.options.length), check_index: indexSchema(rankInput.approved_check_ids.length), evidence_ref: { type: 'string', enum: ['E1'] } }),
+        strictObject({
+          action_index: indexSchema(2),
+          cause_index: indexSchema(rankInput.options.length),
+          check_index: indexSchema(rankInput.approved_check_ids.length),
+          evidence_ref: { type: 'string', enum: [first.ref] },
+          next_tool_index: indexSchema(LOCAL_RECOVERY_TOOLS.length),
+        }),
         controller.signal,
+        finalizeSchema([first.ref]),
       );
+      let proposal = decision;
+      if (decision.action_index === 1) {
+        // One adaptive step only: a second, different scoped read. The
+        // finalize schema below has no next-tool field, so a third evidence
+        // request cannot be expressed and any extra field is rejected.
+        readStep(LOCAL_RECOVERY_TOOLS[decision.next_tool_index]);
+        proposal = await ask(
+          'This is a synthetic diagnosis, not an equipment instruction. Use the read-only evidence steps to prioritize one existing cause and one approved check. Return only cause_index, check_index and evidence_ref citing E1 or E2. Never propose a write, dispatch, approval or closure.',
+          {
+            category: rankInput.category,
+            cause_options: rankInput.options,
+            check_options: rankInput.approved_check_ids,
+            evidence_steps: steps.map(step => ({ ref: step.ref, tool: step.tool, evidence: step.evidence })),
+          },
+          finalizeSchema(steps.map(step => step.ref)),
+          controller.signal,
+        );
+      }
+      const cited = steps.find(step => step.ref === proposal.evidence_ref);
+      if (!cited) throw adapterError('PROVIDER_PROPOSAL_INVALID');
       const cause = data.likely_causes[proposal.cause_index];
       const check = rankInput.approved_check_ids[proposal.check_index];
       return {
@@ -388,12 +460,13 @@ async function runLocalRecoveryLoop(rankInput, data, readEvidence) {
         },
         trace: {
           model: LOCAL_RECOVERY_MODEL,
-          model_calls: 2,
-          evidence_tool: tool,
-          evidence_invocation_id: observed.invocation_id,
+          model_calls: modelCalls,
+          evidence_tool: cited.tool,
+          evidence_invocation_id: cited.invocation_id,
+          evidence_steps: steps.map(step => ({ ref: step.ref, tool: step.tool, invocation_id: step.invocation_id })),
           prioritized_cause: cause.cause,
           prioritized_check_id: check,
-          evidence_ref: 'E1',
+          evidence_ref: cited.ref,
           advisory_only: true,
         },
       };

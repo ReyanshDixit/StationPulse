@@ -20,30 +20,39 @@ STATIONPULSE_LLM_PROVIDER=ollama STATIONPULSE_LLM_TIMEOUT_MS=15000 STATIONPULSE_
 Open the printed URL, select Operations, and report a new synthetic connector fault
 at station STN-NCR-04 bay B1 (using fresh safe telemetry, without a synthetic hazard).
 Open the incident detail in Operations. A successful model advisory displays the
-local model, two inference calls, selected tool, exact audited tool invocation ID,
-prioritized existing hypothesis and prioritized approved check. If the model
+local model, two or three inference calls, each selected read-only evidence tool
+with its exact audited invocation ID, the cited evidence step, prioritized
+existing hypothesis and prioritized approved check. If the model
 unavailable, malformed, stale evidence, or timing prevents validation, the UI
 displays an explicit deterministic fallback reason. The normal operating gates
 still decide whether the incident proceeds, escalates or needs review.
 
 ## Evidence boundary
 
-- Exactly two structured model requests and at most one model-selected read-only
-  tool per successful advisory: `read_station_telemetry`, `get_approved_checks`,
-  or `find_driver_alternatives`. A validated numeric index selects a tool, and the
-  server supplies the station, affected bay, category or origin. No model-provided
-  raw tool name, parameters or write action are accepted.
-- The second prompt receives compact projected evidence: numeric simulated
+- Two structured model requests when the first evidence read is sufficient, or
+  three when the model adaptively requests one additional, different scoped
+  read-only tool because the first evidence is insufficient. At most two
+  model-selected read-only tools per successful advisory:
+  `read_station_telemetry`, `get_approved_checks`, or
+  `find_driver_alternatives`. Repeats and a third evidence request cannot be
+  expressed in the strict finalize schema. A validated numeric index selects
+  each tool, and the server supplies the station, affected bay, category or
+  origin. No model-provided raw tool name, parameters or write action are
+  accepted. The pre-adaptive two-call finalize proposal remains accepted.
+- The decision and finalize prompts receive compact projected evidence: numeric simulated
   measurements and boolean freshness/error presence, allowlisted approved check
   IDs, or aggregate fresh eligible alternatives. Free-text reports, people, IDs,
   raw errors, credentials and raw tool data never enter the model prompt.
 - A schema-valid cause and check index can only prioritize an existing local
   hypothesis and reorder the same locally approved check membership. The model
   cannot add checks or change confidence, safety, escalation, verification or
-  closure rules. The exact evidence invocation ID is attached server-side.
+  closure rules. The trace records every evidence step (`E1`, and `E2` when
+  requested) with its server-attached audited invocation ID, plus which step
+  the final proposal cited; a citation to a step that was not read is rejected.
 - Fixed loopback HTTP endpoint, redirect denial, 4 KiB request, 32 KiB response,
-  1 KiB proposal, at most two adapter calls in flight, 96 generated tokens per
-  request, and a shared deadline bounded by 15 seconds. There are no retry calls inside an advisory. Existing bounded domain
+  1 KiB proposal, at most two adapter calls in flight, at most three local
+  model calls and two evidence tools, 96 generated tokens per request, and one
+  shared deadline bounded by 15 seconds across the whole loop. There are no retry calls inside an advisory. Existing bounded domain
   retriage on a changed evidence basis remains authoritative. All proposal validation happens again in StationPulse.
 - Current incident, evidence, scoped telemetry freshness and audited bay state
   are rechecked before selected reads and before persistence. A changed triage

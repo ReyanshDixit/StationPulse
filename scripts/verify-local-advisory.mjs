@@ -67,6 +67,21 @@ try{
   const structured=JSON.parse(run.structured_output_json);
   assert.equal(run.engine,'llm-ollama-advisory',structured.provider_fallback_reason||'No validated live advisory');
   const trace=structured.model_trace;
+  assert.ok(trace.model_calls===2||trace.model_calls===3);
+  assert.ok(Array.isArray(trace.evidence_steps)&&trace.evidence_steps.length>=1&&trace.evidence_steps.length<=2);
+  assert.equal(new Set(trace.evidence_steps.map(step=>step.tool)).size,trace.evidence_steps.length);
+  assert.equal(new Set(trace.evidence_steps.map(step=>step.invocation_id)).size,trace.evidence_steps.length);
+  for(const step of trace.evidence_steps){
+    const stepInvocation=db.prepare('SELECT * FROM tool_invocations WHERE id=?').get(step.invocation_id);
+    assert.equal(stepInvocation.validation_ok,1);
+    assert.equal(stepInvocation.agent_run_id,run.id);
+    assert.equal(stepInvocation.tool_name,step.tool);
+    assert.ok((await evaluate(`document.querySelector('[aria-label="Local model advisory"]').innerText`)).includes(step.invocation_id));
+  }
+  const cited=trace.evidence_steps.find(step=>step.ref===trace.evidence_ref);
+  assert.ok(cited);
+  assert.equal(cited.tool,trace.evidence_tool);
+  assert.equal(cited.invocation_id,trace.evidence_invocation_id);
   const invocation=db.prepare('SELECT * FROM tool_invocations WHERE id=?').get(trace.evidence_invocation_id);
   assert.equal(invocation.validation_ok,1);
   assert.equal(invocation.agent_run_id,run.id);
@@ -77,7 +92,7 @@ try{
   assert.equal(verifyAuditChain(db).valid,true);
   assert.equal(verifyAuditHistory(db).valid,true);
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({ok:true,engine:run.engine,state:row.state,model:trace.model,model_calls:trace.model_calls,selected_tool:trace.evidence_tool,prioritized_check_id:trace.prioritized_check_id,evidence_log_verified:true,ui_advisory_visible:true,closure_denied:true,audit_chain_valid:true,semantic_history_valid:true,elapsed_ms:Date.now()-start},null,2));
+  console.log(JSON.stringify({ok:true,engine:run.engine,state:row.state,model:trace.model,model_calls:trace.model_calls,selected_tool:trace.evidence_tool,evidence_steps:trace.evidence_steps,cited_evidence_ref:trace.evidence_ref,prioritized_check_id:trace.prioritized_check_id,evidence_log_verified:true,ui_advisory_visible:true,closure_denied:true,audit_chain_valid:true,semantic_history_valid:true,elapsed_ms:Date.now()-start},null,2));
 } finally {
   ws?.close();
   if(!exited){chrome.kill('SIGTERM');await Promise.race([new Promise(resolve=>chrome.once('exit',resolve)),sleep(3000)]);if(!exited)chrome.kill('SIGKILL');}
