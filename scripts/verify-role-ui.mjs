@@ -129,7 +129,7 @@ try{
     CONFIG.LLM_PROVIDER='OPENAI';CONFIG.OPENAI_API_KEY='fixture-nonsecret';
     try {
       await click('#guided-demo-btn');
-      await waitFor(async()=>await evaluate(`document.querySelector('#guided-demo-status')?.textContent.includes('external provider')`));
+      await waitFor(async()=>await evaluate(`document.querySelector('#guided-demo-status')?.textContent.includes('model provider')`));
       if(!(await evaluate(`document.querySelector('#start-guided-demo-btn').disabled&&document.querySelectorAll('[data-demo-destination]:not(:disabled), [data-demo-track]:not(:disabled)').length===0`))||active!==activeAfterLaunch)throw Error('Configured provider allowed guided demo activation or navigation');
     } finally { CONFIG.LLM_PROVIDER='none';CONFIG.OPENAI_API_KEY=''; }
     if(events.some(event=>event.method==='Runtime.exceptionThrown'))throw Error('Guided demo browser exception');

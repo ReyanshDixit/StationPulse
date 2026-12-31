@@ -3,6 +3,9 @@ import { FAULT_CATEGORIES, validateSchema } from '../shared/schemas.js';
 import { APPROVED_CHECK_MAP } from '../shared/catalog.js';
 import { validateAgentTextSafety } from '../domain/safety-gate.js';
 
+export const LOCAL_RECOVERY_MODEL = 'qwen3:0.6b';
+export const LOCAL_RECOVERY_TOOLS = Object.freeze(['read_station_telemetry', 'get_approved_checks', 'find_driver_alternatives']);
+
 export const ADAPTER_LIMITS = Object.freeze({
   outputBytes: 16 * 1024,
   requestBytes: 4 * 1024,
@@ -36,7 +39,7 @@ const REASONS = new Set([
   'PROVIDER_BUSY', 'PROVIDER_TIMEOUT', 'PROVIDER_HTTP_ERROR',
   'PROVIDER_RESPONSE_INVALID', 'PROVIDER_RESPONSE_TOO_LARGE',
   'PROVIDER_REQUEST_TOO_LARGE', 'PROVIDER_PROPOSAL_INVALID',
-  'PROVIDER_INPUT_NOT_ELIGIBLE', 'PROVIDER_REQUEST_FAILED',
+  'PROVIDER_INPUT_NOT_ELIGIBLE', 'PROVIDER_REQUEST_FAILED', 'PROVIDER_EVIDENCE_UNAVAILABLE',
 ]);
 let inFlight = 0;
 
@@ -51,7 +54,7 @@ export function getActiveEngineInfo() {
   return {
     provider,
     configured: provider !== 'none',
-    engine: provider === 'none' ? 'deterministic-fallback' : 'llm-validated',
+    engine: provider === 'none' ? 'deterministic-fallback' : provider === 'ollama' ? 'llm-ollama-advisory' : 'llm-validated',
   };
 }
 
@@ -277,6 +280,132 @@ async function callExternalProvider(provider, rankInput) {
   }
 }
 
+const strictObject = properties => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
+const indexSchema = count => ({ type: 'integer', minimum: 0, maximum: count - 1 });
+
+function validateProposal(schema, proposal) {
+  checkedData(proposal);
+  if (!validateSchema(schema, proposal).ok) throw adapterError('PROVIDER_PROPOSAL_INVALID');
+  return proposal;
+}
+
+function validateLocalEvidence(tool, observed, rankInput) {
+  if (!observed || !/^ti_[0-9a-f]{12}$/.test(observed.invocation_id)) {
+    throw adapterError('PROVIDER_EVIDENCE_UNAVAILABLE');
+  }
+  const finite = { type: 'number' };
+  const count = { type: 'integer', minimum: 0 };
+  const schemas = {
+    read_station_telemetry: strictObject({
+      fresh: { type: 'boolean', const: true }, mains_v: finite, output_v: finite,
+      current_a: finite, temp_c: finite, error_present: { type: 'boolean' },
+    }),
+    get_approved_checks: strictObject({
+      check_ids: { type: 'array', minItems: 1, maxItems: rankInput.approved_check_ids.length, items: { type: 'string', enum: rankInput.approved_check_ids } },
+    }),
+    find_driver_alternatives: strictObject({
+      fresh_eligible_count: count, ready_packs: count,
+      eta_minutes: { ...count, nullable: true },
+    }),
+  };
+  const { json } = checkedData(observed.evidence);
+  if (!validateSchema(schemas[tool], observed.evidence).ok) throw adapterError('PROVIDER_EVIDENCE_UNAVAILABLE');
+  return JSON.parse(json);
+}
+
+async function askLocalModel(instructions, data, schema, signal) {
+  const body = JSON.stringify({
+    model: LOCAL_RECOVERY_MODEL,
+    stream: false,
+    think: false,
+    format: schema,
+    options: { temperature: 0, num_predict: 96, num_ctx: 1536 },
+    keep_alive: '60s',
+    messages: [{ role: 'system', content: instructions }, { role: 'user', content: JSON.stringify(data) }],
+  });
+  if (byteLength(body) > ADAPTER_LIMITS.requestBytes) throw adapterError('PROVIDER_REQUEST_TOO_LARGE');
+  const response = await fetch('http://127.0.0.1:11434/api/chat', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal, redirect: 'error',
+  });
+  const json = await readBoundedResponse(response, signal);
+  const raw = json?.message?.content;
+  if (json?.model !== LOCAL_RECOVERY_MODEL || json?.done !== true || json?.message?.role !== 'assistant' ||
+      typeof raw !== 'string' || byteLength(raw) > ADAPTER_LIMITS.proposalBytes) {
+    throw adapterError('PROVIDER_PROPOSAL_INVALID');
+  }
+  let proposal;
+  try { proposal = JSON.parse(raw); } catch { throw adapterError('PROVIDER_PROPOSAL_INVALID'); }
+  return validateProposal(schema, proposal);
+}
+
+async function runLocalRecoveryLoop(rankInput, data, readEvidence) {
+  if (typeof readEvidence !== 'function' || !rankInput.telemetry_fresh || !rankInput.approved_check_ids.length) {
+    throw adapterError('PROVIDER_INPUT_NOT_ELIGIBLE');
+  }
+  if (inFlight >= ADAPTER_LIMITS.parallel) throw adapterError('PROVIDER_BUSY');
+  const controller = new AbortController();
+  const timeout = Math.min(CONFIG.LLM_TIMEOUT_MS, ADAPTER_LIMITS.timeoutCeilingMs);
+  let timer;
+  inFlight++;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(adapterError('PROVIDER_TIMEOUT'));
+      }, timeout);
+    });
+    const run = async () => {
+      const selection = await askLocalModel(
+        'Select one useful read-only evidence tool for this synthetic incident. Return only its zero-based tool_index. No commands or new tools.',
+        { category: rankInput.category, tools: LOCAL_RECOVERY_TOOLS },
+        strictObject({ tool_index: indexSchema(LOCAL_RECOVERY_TOOLS.length) }),
+        controller.signal,
+      );
+      if (controller.signal.aborted) throw adapterError('PROVIDER_TIMEOUT');
+      const tool = LOCAL_RECOVERY_TOOLS[selection.tool_index];
+      const observed = readEvidence(tool);
+      const evidence = validateLocalEvidence(tool, observed, rankInput);
+      const proposal = await askLocalModel(
+        'This is a synthetic diagnosis, not an equipment instruction. Use the read-only evidence E1 to prioritize one existing cause and one approved check. Return only cause_index, check_index and evidence_ref E1. Never propose a write, dispatch or closure.',
+        {
+          category: rankInput.category,
+          cause_options: rankInput.options,
+          check_options: rankInput.approved_check_ids,
+          evidence_ref: 'E1',
+          evidence_tool: tool,
+          evidence,
+        },
+        strictObject({ cause_index: indexSchema(rankInput.options.length), check_index: indexSchema(rankInput.approved_check_ids.length), evidence_ref: { type: 'string', enum: ['E1'] } }),
+        controller.signal,
+      );
+      const cause = data.likely_causes[proposal.cause_index];
+      const check = rankInput.approved_check_ids[proposal.check_index];
+      return {
+        data: {
+          ...data,
+          likely_causes: [cause, ...data.likely_causes.filter((_, i) => i !== proposal.cause_index)],
+          recommended_check_ids: [check, ...data.recommended_check_ids.filter(id => id !== check)],
+        },
+        trace: {
+          model: LOCAL_RECOVERY_MODEL,
+          model_calls: 2,
+          evidence_tool: tool,
+          evidence_invocation_id: observed.invocation_id,
+          prioritized_cause: cause.cause,
+          prioritized_check_id: check,
+          evidence_ref: 'E1',
+          advisory_only: true,
+        },
+      };
+    };
+    return await Promise.race([run(), deadline]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+    inFlight--;
+  }
+}
+
 function result(engine, data, safety, startMs, fallbackReason = null) {
   return {
     engine,
@@ -288,7 +417,7 @@ function result(engine, data, safety, startMs, fallbackReason = null) {
 }
 
 export async function generateStructuredOutput({
-  stream, input = {}, fallbackBuilder, outputSchema,
+  stream, input = {}, fallbackBuilder, outputSchema, readEvidence,
 }) {
   const startMs = Date.now();
   const { data, safety } = validateOutput(outputSchema, fallbackBuilder(input));
@@ -296,6 +425,11 @@ export async function generateStructuredOutput({
   if (provider === 'none') return result('deterministic-fallback', data, safety, startMs);
   try {
     const rankInput = buildRankInput(stream, input, data);
+    if (provider === 'ollama') {
+      const ranked = await runLocalRecoveryLoop(rankInput, data, readEvidence);
+      const validated = validateOutput(outputSchema, ranked.data);
+      return { ...result('llm-ollama-advisory', validated.data, validated.safety, startMs), model_trace: ranked.trace };
+    }
     const proposal = await callExternalProvider(provider, rankInput);
     const ranked = applyRankProposal(data, proposal);
     const validated = validateOutput(outputSchema, ranked);

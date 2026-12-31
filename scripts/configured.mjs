@@ -91,7 +91,7 @@ if (!['check', 'start', 'demo', 'organization'].includes(action) || rest.length 
         ok: true, mode: CONFIG.MODE === 'organization' ? 'organization-rehearsal' : 'simulation', host, port: CONFIG.PORT,
         storage: CONFIG.DB_PATH === ':memory:' ? 'memory' : process.env.STATIONPULSE_DB_PATH ? 'custom-file' : 'default-file',
         configured_provider: configured, effective_engine: getConfiguredEngineName(),
-        credential_status: configured === 'none' ? 'not-required' : effective === 'none' ? 'missing-offline-fallback' : 'present-not-validated',
+        credential_status: ['none','ollama'].includes(configured) ? 'not-required' : effective === 'none' ? 'missing-offline-fallback' : 'present-not-validated',
         llm_timeout_ms: Math.min(CONFIG.LLM_TIMEOUT_MS, ADAPTER_LIMITS.timeoutCeilingMs),
         freshness: { max_telemetry_age_ms: CONFIG.MAX_TELEMETRY_AGE_MS, max_verification_check_age_ms: CONFIG.MAX_VERIFICATION_CHECK_AGE_MS, duplicate_report_window_ms: CONFIG.DUPLICATE_REPORT_WINDOW_MS },
         provider_network_test: 'not-run', database_test: 'not-run', production_ready: false,

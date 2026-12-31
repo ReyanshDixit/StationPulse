@@ -307,7 +307,7 @@ async function openGuidedDemo(generation = null) {
   if (!guide.isConnected || seq !== navigation || resetPending) return;
   if (availability !== 'ready') {
     status.textContent = availability === 'provider'
-      ? 'An external provider is configured or the offline engine could not be established. Start a separate offline server from the repository root: use npm run demo with an unused loopback port (for example, PORT=3001 npm run demo). No guided actions or reset are enabled here.'
+      ? 'A model provider is configured or the offline engine could not be established. Start a separate offline server from the repository root: use npm run demo with an unused loopback port (for example, PORT=3001 npm run demo). No guided actions or reset are enabled here.'
       : 'Local offline readiness or the audit could not be verified. Check the server or use a separate npm run demo process. No guided actions or reset are enabled here.';
     return;
   }

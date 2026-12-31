@@ -45,7 +45,7 @@ When an EV swap station loses service, drivers can arrive to find no charged pac
 3. **Repair and verify:** An assigned technician records evidence. Fresh verification must relate to the current repair. An authorized human reviewer confirms the exact eligible check; Operations closes only when all predicates pass.
 4. **Restore and record:** The authorized state change and bay restoration commit together. Independent semantic replay validates the SHA-256 audit trail. Drivers see eligible alternatives; allocation or custody changes update available stock without overriding recovery gates.
 
-Optional hosted models may rank prevalidated causes, but **the model cannot authorize a safety-sensitive state change**. All three workflows are local simulations; see the [challenge walkthroughs](docs/THREE-TRACKS.md).
+Optional local Ollama selects and reads a scoped evidence tool, then prioritizes existing causes and approved checks. Hosted models may rank prevalidated causes. **No model can authorize a safety-sensitive state change.** See [local model advisory](docs/local-model-advisory.md). All three workflows are local simulations; see the [challenge walkthroughs](docs/THREE-TRACKS.md).
 
 <h2 align="center">Interface Preview</h2>
 
@@ -77,7 +77,7 @@ These hand-held iPhone-style and two-hand MacBook-style photographic mockups sho
 | Feature | Implementation |
 |---|---|
 | Incident intake and deduplication | Validated synthetic fault reports; overlapping incidents within the duplicate window share a recovery scope. A newly reported hazard invalidates unsafe guidance rather than creating conflicting recovery work. |
-| Evidence-led diagnosis | Five offline-first orchestration streams separate triage, diagnostics, driver impact, escalation, and verification. Optional hosted models may rank prevalidated causes; they never decide whether to actuate a station. |
+| Evidence-led diagnosis | Five offline-first orchestration streams separate triage, diagnostics, driver impact, escalation, and verification. Optional local Ollama selects a bounded evidence tool and prioritizes existing causes and approved checks; hosted models may rank prevalidated causes. Neither can actuate a station. |
 | Safety and repair control | Deterministic gates evaluate reported hazards, exact-scope simulated telemetry, freshness, current state, and approved check results. Critical cases remain locked and produce a human-reviewable draft handoff. |
 | Proof before closure | Verification must be fresh and associated with the current repair. Human confirmation references the exact latest eligible check; a verified result alone cannot close an incident. The domain mutation and restored bays commit together. |
 | Auditable recovery | Append-only audit events link through SHA-256. Independent semantic replay checks legal transitions and stored state. Corrupt or inconsistent history blocks mutations rather than being silently repaired. |
@@ -180,7 +180,7 @@ Every transition is checked by [`assertTransition()`](src/shared/state-machine.j
 | `prepare_technician_handoff` | Produce escalation dossier | Draft only; scoped hazard controls priority |
 | `run_health_verification_check` | Create a simulated verification record | Exact scope, fresh evidence and supported demo modes |
 
-All tools use [`invokeTool()`](src/agent/tools.js) to validate request and response schemas, restrict authority, and produce bounded redacted invocation logs. A write that cannot safely commit its required log fails closed; total storage failure cannot guarantee a durable log. Offline deterministic operation is the default. Optional external providers require explicit configuration and may only rank existing local causes. No live-provider compatibility is claimed.
+All tools use [`invokeTool()`](src/agent/tools.js) to validate request and response schemas, restrict authority, and produce bounded redacted invocation logs. A write that cannot safely commit its required log fails closed; total storage failure cannot guarantee a durable log. Offline deterministic operation is the default. Optional local Ollama and hosted providers require explicit configuration. Ollama performs a bounded read-only evidence selection and validated prioritization loop; hosted providers only rank existing causes. Model advice never grants write authority.
 
 <h2 align="center">Get Started</h2>
 
