@@ -1,0 +1,40 @@
+# Adapter example only: requires a same-host TLS reverse proxy forwarding to loopback; provision /var/data/accounts.json before first start.
+services:
+  - type: web
+    name: stationpulse-organization-rehearsal
+    runtime: node
+    plan: starter
+    autoDeploy: false
+    numInstances: 1
+    buildCommand: "true"
+    startCommand: npm run start:deployed
+    healthCheckPath: /api/ready
+    disk:
+      name: stationpulse-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: STATIONPULSE_MODE
+        value: organization
+      - key: STATIONPULSE_DEPLOYED_MODE
+        sync: false
+      - key: STATIONPULSE_DEMO_MODE
+        value: "false"
+      - key: STATIONPULSE_LLM_PROVIDER
+        value: none
+      - key: HOST
+        value: 127.0.0.1
+      - key: STATIONPULSE_DB_PATH
+        value: /var/data/stationpulse.db
+      - key: STATIONPULSE_AUTH_FILE
+        value: /var/data/accounts.json
+      - key: STATIONPULSE_PUBLIC_HOST
+        sync: false
+      - key: STATIONPULSE_DEPLOYMENT_APPROVED_BY
+        sync: false
+      - key: STATIONPULSE_DEPLOYMENT_APPROVED_AT
+        sync: false
+      - key: STATIONPULSE_DEPLOYMENT_APPROVED_FOR
+        sync: false

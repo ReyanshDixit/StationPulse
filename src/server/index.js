@@ -4,7 +4,7 @@ import { seedDatabase, preflightSeedTarget, assertSeedTargetUnchanged } from '..
 import { createApp } from './app.js';
 import { createLocalHttpServer, loopbackBindHost } from './perimeter.js';
 
-const bindHost = loopbackBindHost(CONFIG.HOST);
+const bindHost = loopbackBindHost(CONFIG.HOST, { deployed: CONFIG.DEPLOYED_MODE });
 if (!Number.isInteger(CONFIG.PORT) || CONFIG.PORT < 0 || CONFIG.PORT > 65535) throw new Error('Invalid local server port.');
 let auth, organizationFresh = false;
 if (CONFIG.MODE === 'organization') {
@@ -21,6 +21,7 @@ if (CONFIG.MODE === 'organization' && !organizationFresh && !preflight.result) t
 assertSeedTargetUnchanged(preflight);
 const db = initDatabase(preflight.db_path);
 setDb(db);
+if (auth && CONFIG.DEPLOYED_MODE && CONFIG.DB_PATH !== ':memory:') auth.attachSessionFile(`${CONFIG.DB_PATH}.sessions`);
 
 const seedResult = seedDatabase(db, { skipIfPopulated: true });
 const auditStatus = verifyAuditChain(db);
@@ -36,6 +37,7 @@ function shutdown(signal) {
   console.log(`\n[StationPulse] Received ${signal}. Shutting down gracefully...`);
   server.close(() => {
     try {
+      if (auth) auth.closeSessions();
       closeDb();
     } catch {
       console.error(JSON.stringify({ event: 'database_close_failed' }));

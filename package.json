@@ -21,6 +21,7 @@
     "organization:start": "node --disable-warning=ExperimentalWarning scripts/configured.mjs organization",
     "organization:account": "node scripts/provision-account.mjs",
     "verify:release": "node scripts/verify-release.mjs",
-    "simulate:batteries": "node --disable-warning=ExperimentalWarning scripts/simulate-battery-tracks.mjs"
+    "simulate:batteries": "node --disable-warning=ExperimentalWarning scripts/simulate-battery-tracks.mjs",
+    "start:deployed": "node --disable-warning=ExperimentalWarning scripts/start-deployed.mjs"
   }
 }
