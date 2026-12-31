@@ -190,7 +190,7 @@ const TRIAGE_OUTPUT_SCHEMA = {
   },
 };
 
-export async function runTriageStream(db, incident, { agentRunId = generateId('run'), persist = true } = {}) {
+export async function runTriageStream(db, incident, { agentRunId = generateId('run'), persist = true, requestId = null, logger = null } = {}) {
   assertCurrentIncident(db,incident,['TRIAGING']);
   const startMs = Date.now();
   const createdAt = new Date(startMs).toISOString();
@@ -218,7 +218,7 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
 
   const telemetryReads=affectedBays.map(bay=>invokeTool(db,{
     toolName:'read_station_telemetry',input:{station_id:incident.station_id,bay_id:bay},
-    incidentId:incident.id,agentRunId,
+    incidentId:incident.id,agentRunId,requestId,
   }));
   const exactReads=telemetryReads.filter(result=>result.ok && result.output?.bay_matched && result.output?.telemetry?.is_simulated===1).map(result=>result.output);
   const telemetryData=exactReads[0] || null;
@@ -228,7 +228,7 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
   const telemetryAgeMinutes=exactReads.length===affectedBays.length && exactReads.length && exactReads.every(result=>Number.isFinite(result.age_minutes))
     ? Math.max(...exactReads.map(result=>result.age_minutes)) : null;
   const checksToolRes=invokeTool(db,{
-    toolName:'get_approved_checks',input:{category:incident.category},incidentId:incident.id,agentRunId,
+    toolName:'get_approved_checks',input:{category:incident.category},incidentId:incident.id,agentRunId,requestId,
   });
   const catalogChecks=checksToolRes.ok ? checksToolRes.output.checks : [];
   const guidanceAllowed=telemetryFresh && !safetyResult.safetyLock && checksToolRes.ok;
@@ -282,7 +282,7 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
       find_driver_alternatives: { origin_station_id: incident.station_id, min_charged_batteries: 1 },
     };
     if (!Object.hasOwn(inputs,tool)) return null;
-    const observed = invokeTool(db,{toolName:tool,input:inputs[tool],incidentId:incident.id,agentRunId});
+    const observed = invokeTool(db,{toolName:tool,input:inputs[tool],incidentId:incident.id,agentRunId,requestId});
     const log = db.prepare('SELECT id,validation_ok FROM tool_invocations WHERE agent_run_id=? AND tool_name=? ORDER BY rowid DESC LIMIT 1').get(agentRunId,tool);
     if (!observed.ok || log?.validation_ok !== 1) return null;
     const out = observed.output;
@@ -304,7 +304,7 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
       input:{category:incident.category,telemetry_fresh:telemetryFresh},
       fallbackBuilder:buildFallback,
       outputSchema:TRIAGE_OUTPUT_SCHEMA,
-      readEvidence,
+      readEvidence, requestId, logger,
   });
   const current=db.prepare('SELECT * FROM incidents WHERE id=?').get(incident.id);
   if(!current||JSON.stringify(current)!==JSON.stringify(incident)||triageBasis(db,current)!==basis) throw streamError('STALE_TRIAGE','Scoped incident evidence or freshness changed during triage.');
@@ -332,6 +332,7 @@ export async function runTriageStream(db, incident, { agentRunId = generateId('r
     telemetry_id: telemetry?.id || null,
     ...(llmRes.model_trace ? {model_trace:llmRes.model_trace} : {}),
     ...(llmRes.fallback_reason ? {provider_fallback_reason:llmRes.fallback_reason} : {}),
+    ...(typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(requestId) ? {request_id:requestId} : {}),
   };
 
   const safetyVerdict = {

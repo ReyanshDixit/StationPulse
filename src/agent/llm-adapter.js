@@ -490,7 +490,7 @@ function result(engine, data, safety, startMs, fallbackReason = null) {
 }
 
 export async function generateStructuredOutput({
-  stream, input = {}, fallbackBuilder, outputSchema, readEvidence,
+  stream, input = {}, fallbackBuilder, outputSchema, readEvidence, requestId = null, logger = null,
 }) {
   const startMs = Date.now();
   const { data, safety } = validateOutput(outputSchema, fallbackBuilder(input));
@@ -509,6 +509,14 @@ export async function generateStructuredOutput({
     return result('llm-validated', validated.data, validated.safety, startMs);
   } catch (err) {
     const reason = REASONS.has(err?.code) ? err.code : 'PROVIDER_REQUEST_FAILED';
+    try {
+      const line = JSON.stringify({
+        event: 'adapter_failure', provider, stream, reason,
+        duration_ms: Date.now() - startMs,
+        request_id: typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(requestId) ? requestId : null,
+      });
+      if (logger) logger(line); else console.error(line);
+    } catch {}
     return result('deterministic-fallback', data, safety, startMs, reason);
   }
 }

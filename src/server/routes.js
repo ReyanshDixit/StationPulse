@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { CONFIG, getConfiguredEngineName, isDemoMode, isDeployedMode } from '../config.js';
 import { appendAuditEvent, verifyAuditChain, verifyAuditHistory, withTransaction } from '../db/database.js';
 import { containsCredentialText } from '../agent/tools.js';
+import { getMetrics } from '../services/metrics-service.js';
 import { authorizeRead, authorizeMutation, authorizeBatteryMutation, driverStations, driverAlternatives } from './authorization.js';
 import { APPROVED_CHECKS, CATEGORY_LABELS } from '../shared/catalog.js';
 import { ALLOWED_TRANSITIONS, INCIDENT_STATES, STATE_LABELS } from '../shared/state-machine.js';
@@ -569,7 +570,7 @@ async function handleMutation(req,res,{db,url,pathname,rotateGeneration,idempote
         const station=db.prepare('SELECT is_simulated FROM stations WHERE id=?').get(body.station_id);
         if (station && station.is_simulated!==1) throw createHttpError(403,'SIMULATION_SCOPE_DENIED');
       }
-      const result=await createIncident(db,body);
+      const result=await createIncident(db,body,{requestId});
       return ok(result,result.duplicate?200:201);
     }
     const id=orgId??safeDecode(incMatch[1]);
@@ -659,6 +660,11 @@ export async function handleApiRequest(req, res, { db, url, rotateGeneration, id
     // Dashboard
     if (method === 'GET' && pathname === '/api/dashboard') {
       return sendOk(res, getDashboard(db));
+    }
+
+    if (method === 'GET' && pathname === '/api/metrics') {
+      if (url.searchParams.size) throw createHttpError(400, 'INVALID_QUERY');
+      return sendOk(res, getMetrics(db));
     }
 
     if (method === 'GET' && pathname === '/api/batteries/custody') {
