@@ -24,7 +24,7 @@ const accounts=usernames.map(([username,role])=>{
 });
 const accountFile=path.join(temp,'accounts.json');
 fs.writeFileSync(accountFile,JSON.stringify({version:1,accounts}),{mode:0o600});
-const chrome=spawn(binary,['--headless','--disable-gpu','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${temp}/browser`,'--no-first-run','--no-default-browser-check','about:blank'],{stdio:['ignore','ignore','pipe']});
+const chrome=spawn(binary,['--headless','--disable-gpu','--no-sandbox','--disable-dev-shm-usage','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${temp}/browser`,'--no-first-run','--no-default-browser-check','about:blank'],{stdio:['ignore','ignore','pipe']});
 let debugPort;
 chrome.stderr.on('data',chunk=>{const match=chunk.toString().match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/);if(match)debugPort=Number(match[1]);});
 let ws, sequence=0;

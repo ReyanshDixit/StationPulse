@@ -10,11 +10,11 @@ import { seedDatabase } from '../src/db/seed.js';
 import { createApp } from '../src/server/app.js';
 import { createLocalHttpServer } from '../src/server/perimeter.js';
 import { CONFIG } from '../src/config.js';
-CONFIG.LLM_PROVIDER='none';CONFIG.OPENAI_API_KEY='';CONFIG.GEMINI_API_KEY='';
+CONFIG.LLM_PROVIDER='none';CONFIG.DEMO_MODE=true;CONFIG.OPENAI_API_KEY='';CONFIG.GEMINI_API_KEY='';
 const binary=process.env.CHROMIUM_BIN;
 if(!binary||!fs.existsSync(binary))throw Error('Set CHROMIUM_BIN to a local Chromium or Chrome executable. No browser is downloaded.');
 const folder=fs.mkdtempSync(path.join(os.tmpdir(),'stationpulse-role-visual-'));
-const chrome=spawn(binary,['--headless','--disable-gpu','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${folder}/profile`,'--no-first-run','--no-default-browser-check','about:blank'],{stdio:['ignore','ignore','pipe']});
+const chrome=spawn(binary,['--headless','--disable-gpu','--no-sandbox','--disable-dev-shm-usage','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${folder}/profile`,'--no-first-run','--no-default-browser-check','about:blank'],{stdio:['ignore','ignore','pipe']});
 let port; let err='';
 chrome.stderr.on('data',chunk=>{err+=chunk; const m=err.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/);if(m)port=Number(m[1]);});
 let ws, id=0; const pending=new Map(), events=[], allNetwork=[];const results=[];const servers=[];const guidedServers=[];const guidedResults=[];const origins=new Set();
@@ -131,7 +131,7 @@ try{
       await click('#guided-demo-btn');
       await waitFor(async()=>await evaluate(`document.querySelector('#guided-demo-status')?.textContent.includes('model provider')`));
       if(!(await evaluate(`document.querySelector('#start-guided-demo-btn').disabled&&document.querySelectorAll('[data-demo-destination]:not(:disabled), [data-demo-track]:not(:disabled)').length===0`))||active!==activeAfterLaunch)throw Error('Configured provider allowed guided demo activation or navigation');
-    } finally { CONFIG.LLM_PROVIDER='none';CONFIG.OPENAI_API_KEY=''; }
+    } finally { CONFIG.LLM_PROVIDER='none';CONFIG.DEMO_MODE=true;CONFIG.OPENAI_API_KEY=''; }
     if(events.some(event=>event.method==='Runtime.exceptionThrown'))throw Error('Guided demo browser exception');
     guidedResults.push({width,activation:'PASS',explicit_approval:'PASS',prior_history_preserved:'PASS',guide_destinations:14,locked_partner:'PASS',blocked_closure:'PASS',provider_blocked:'PASS',responsive:'PASS',escape_focus:'PASS'});
     console.log(`BROWSER_GUIDED_DEMO PASS width=${width}: fresh verified generation, retained original checksum, responsive guide, role links, blocked closure and configured provider.`);

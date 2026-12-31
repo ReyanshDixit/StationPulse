@@ -40,7 +40,7 @@ test('deployed mode refuses to start without recorded approval and organization 
     STATIONPULSE_DEPLOYED_MODE: 'true', STATIONPULSE_MODE: 'organization',
     STATIONPULSE_DEPLOYMENT_APPROVED_BY: 'owner', STATIONPULSE_DEPLOYMENT_APPROVED_AT: new Date().toISOString(),
     STATIONPULSE_PUBLIC_HOST: 'pulse.example.test', STATIONPULSE_DEPLOYMENT_APPROVED_FOR: 'pulse.example.test',
-    STATIONPULSE_AUTH_FILE: '/tmp/accounts.json', STATIONPULSE_DB_PATH: '/tmp/pulse.db',
+    STATIONPULSE_AUTH_FILE: '/tmp/accounts.json', STATIONPULSE_PROVENANCE_KEY_FILE: '/tmp/provenance.key', STATIONPULSE_DB_PATH: '/tmp/pulse.db',
   });
   assert.equal(approved.status, 0, approved.stderr);
 });

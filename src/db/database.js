@@ -5,11 +5,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { CONFIG, isDemoMode } from '../config.js';
 import { INCIDENT_STATES, canTransition } from '../shared/state-machine.js';
 import { evaluateClosureGate, sameBayScope } from '../domain/closure-gate.js';
+import { attachProvenanceKey, loadProvenanceKey, auditMac, validAuditMac, checkAnchor, advanceAnchor, isKeyed, markAnchorExpected } from './provenance.js';
 
 const closurePermits = new WeakMap();
 const verificationInsertPermits = new WeakMap();
 const transactionFrames = new WeakMap();
 const transactionAuditTrust = new WeakMap();
+const transactionCommitActions = new WeakMap();
 let savepointCounter = 0;
 
 export function isTransactionActive(db) {
@@ -23,6 +25,14 @@ export function hasTrustedTransactionAudit(db) {
 export function onTransactionRollback(db, callback) {
   const frames = transactionFrames.get(db);
   if (frames?.length) frames.at(-1).push(callback);
+}
+
+export function onTransactionCommit(db, callback) {
+  const frames = transactionFrames.get(db);
+  if (!frames?.length) { callback(); return; }
+  const actions = transactionCommitActions.get(db) || [];
+  actions.push({ depth: frames.length - 1, callback });
+  transactionCommitActions.set(db, actions);
 }
 
 export function withTransaction(db, operation) {
@@ -42,6 +52,11 @@ export function withTransaction(db, operation) {
     if (result && typeof result.then === 'function') throw new Error('Transaction callback must be synchronous');
     db.exec(depth ? `RELEASE ${name}` : 'COMMIT');
     frames.pop();
+    if (!depth) {
+      const actions = transactionCommitActions.get(db) || [];
+      transactionCommitActions.delete(db);
+      for (const { callback } of actions) { try { callback(); } catch { console.error(JSON.stringify({ event: 'commit_diagnostic_failed' })); } }
+    }
     if (depth) frames.at(-1).push(...rollbackActions);
     return result;
   } catch (error) {
@@ -52,6 +67,8 @@ export function withTransaction(db, operation) {
       rollbackFailed = true;
       rollbackEnded = !depth && (db.isTransaction === false || /no transaction is active/i.test(rollbackError?.message || ''));
     } finally { frames.pop(); }
+    const pending = transactionCommitActions.get(db);
+    if (pending) transactionCommitActions.set(db, pending.filter(a => a.depth < depth));
     if (rollbackFailed && depth) {
       for (const action of rollbackActions) frames.at(-1).push(action);
     } else if (!rollbackFailed || rollbackEnded) {
@@ -67,6 +84,7 @@ export function withTransaction(db, operation) {
     if (!frames.length) {
       transactionFrames.delete(db);
       transactionAuditTrust.delete(db);
+      transactionCommitActions.delete(db);
     }
   }
 }
@@ -119,7 +137,7 @@ export function computeAuditHash({ prevHash, eventId, incidentId, eventType, fro
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
-export function initDatabase(dbPath = CONFIG.DB_PATH) {
+export function initDatabase(dbPath = CONFIG.DB_PATH, { provenanceKey = undefined, provenanceKeyFile = undefined } = {}) {
   if (dbPath !== ':memory:') {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
@@ -147,6 +165,11 @@ export function initDatabase(dbPath = CONFIG.DB_PATH) {
         WHEN note LIKE '%FORCE_FAIL%' THEN 'FORCE_FAIL'
         WHEN note LIKE '%FORCE_STALE%' THEN 'FORCE_STALE' ELSE verification_mode END`);
     }
+    if (!columns('verification_checks').includes('provenance_mac')) db.exec('ALTER TABLE verification_checks ADD COLUMN provenance_mac TEXT');
+    if (!columns('audit_events').includes('event_mac')) db.exec('ALTER TABLE audit_events ADD COLUMN event_mac TEXT');
+    const keyFile = provenanceKeyFile ?? CONFIG.PROVENANCE_KEY_FILE;
+    attachProvenanceKey(db, provenanceKey ?? (keyFile ? loadProvenanceKey(keyFile) : null), keyFile || null);
+    if (isKeyed(db) && db.prepare('SELECT count(*) AS n FROM audit_events').get().n > 0) markAnchorExpected(db);
     if (!columns('tool_invocations').includes('request_id')) {
       db.exec('ALTER TABLE tool_invocations ADD COLUMN request_id TEXT');
     }
@@ -240,11 +263,14 @@ export function appendAuditEvent(db, {
     createdAt,
   });
 
+  const seq = (lastRow?.seq ?? 0) + 1;
+  const row = { seq, event_id: eventId, incident_id: incidentId, event_type: eventType, from_state: fromState, to_state: toState, actor_role: actorRole, actor_name: actorName, payload_json: payloadJson, prev_hash: prevHash, event_hash: eventHash, created_at: createdAt };
   db.prepare(`
     INSERT INTO audit_events
-      (seq, event_id, incident_id, event_type, from_state, to_state, actor_role, actor_name, payload_json, prev_hash, event_hash, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run((lastRow?.seq??0)+1,eventId, incidentId, eventType, fromState, toState, actorRole, actorName, payloadJson, prevHash, eventHash, createdAt);
+      (seq, event_id, incident_id, event_type, from_state, to_state, actor_role, actor_name, payload_json, prev_hash, event_hash, event_mac, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(seq, eventId, incidentId, eventType, fromState, toState, actorRole, actorName, payloadJson, prevHash, eventHash, auditMac(db, row), createdAt);
+  onTransactionCommit(db, () => advanceAnchor(db, seq, eventHash));
 
   return {
     event_id: eventId,
@@ -301,8 +327,13 @@ export function verifyAuditChain(db) {
         reason: `Hash mismatch at seq ${row.seq}: content tampered or corrupted`,
       };
     }
+    if (isKeyed(db) && !validAuditMac(db, row)) {
+      return { valid: false, total_events: totalEvents(), broken_at_seq: row.seq, reason: `Keyed provenance MAC invalid at seq ${row.seq}` };
+    }
     expectedPrev = row.event_hash;
   }
+  const anchor = checkAnchor(db, count, expectedPrev, seq => db.prepare('SELECT event_hash FROM audit_events WHERE seq=?').get(seq)?.event_hash);
+  if (!anchor.valid) return { valid: false, total_events: count, reason: anchor.reason };
   return {
     valid: true,
     total_events: count,

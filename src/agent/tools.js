@@ -23,6 +23,7 @@ import {
   appendAuditEvent,
   withVerificationInsertPermit,
 } from '../db/database.js';
+import { verificationMac } from '../db/provenance.js';
 import { evaluateVerificationCheckRecord, sameBayScope } from '../domain/closure-gate.js';
 import { evaluateScopedSafety, detectHazards, validateAgentTextSafety } from '../domain/safety-gate.js';
 import { scopedStreamSafety } from './streams/boundary.js';
@@ -562,8 +563,8 @@ function runHealthVerificationCheckHandler(db, input, { incidentId, actorRole })
       voltage_v, current_a, temp_c,
       result, failure_reasons_json,
       performed_by_role, performed_by_name, note,
-      is_simulated, verification_mode, observed_at, expires_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'agent', 'Verification Stream', ?, 1, ?, ?, ?)
+      is_simulated, verification_mode, provenance_mac, observed_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'agent', 'Verification Stream', ?, 1, ?, ?, ?, ?)
   `).run(
     checkId,
     incident_id,
@@ -579,6 +580,7 @@ function runHealthVerificationCheckHandler(db, input, { incidentId, actorRole })
     JSON.stringify(failureReasons),
     note,
     mode,
+    verificationMac(db, { id: checkId, incident_id, station_id, bay_ids_json: JSON.stringify(bay_ids), health_ok: healthOk, charge_cycle_ok: chargeCycleOk, soh_ok: sohOk, voltage_v: voltageV, current_a: currentA, temp_c: tempC, result, failure_reasons_json: JSON.stringify(failureReasons), performed_by_role: 'agent', performed_by_name: 'Verification Stream', note, is_simulated: 1, verification_mode: mode, observed_at: observedAt, expires_at: expiresAt }),
     observedAt,
     expiresAt
   ));

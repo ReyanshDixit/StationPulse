@@ -2,6 +2,7 @@ import { CONFIG, isDemoMode } from '../config.js';
 import { HUMAN_ROLES } from '../shared/schemas.js';
 import { APPROVED_CHECK_MAP } from '../shared/catalog.js';
 import { detectHazards, evaluateScopedSafety } from './safety-gate.js';
+import { isKeyed, validVerificationMac } from '../db/provenance.js';
 
 const SKEW_MS = 60000;
 const flag = (value) => value === true || value === 1;
@@ -99,6 +100,7 @@ function evidenceStatus(db,incident,{nowMs=Date.now(),maxAgeMs=CONFIG.MAX_VERIFI
     const provenance = db.prepare(`SELECT payload_json FROM audit_events WHERE incident_id=? AND event_type IN ('VERIFICATION_REQUEST_RECORDED','VERIFICATION_PASSED')`).all(incident.id)
       .some(row => { const payload = decode(row.payload_json); return payload?.verification_check_id === latest.id && payload?.mode === (latest.verification_mode || 'AUTO'); });
     if (!provenance) tech.push('Verification evidence has no matching audited verification request.');
+    if (isKeyed(db) && !validVerificationMac(db, latest)) tech.push('Verification evidence has no valid keyed provenance.');
   }
   const record=evaluateVerificationCheckRecord(latest,{nowMs,maxAgeMs});
   const expires=timestamp(latest?.expires_at);

@@ -19,7 +19,7 @@ seedDatabase(db);
 const server=createLocalHttpServer(createApp({db,logger:()=>{}}));
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
 const origin='http://127.0.0.1:'+server.address().port;
-const chrome=spawn(binary,['--headless','--disable-gpu','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+dir+'/profile','--no-first-run','--no-default-browser-check','about:blank'],{stdio:['ignore','ignore','pipe']});
+const chrome=spawn(binary,['--headless','--disable-gpu','--no-sandbox','--disable-dev-shm-usage','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+dir+'/profile','--no-first-run','--no-default-browser-check','about:blank'],{stdio:['ignore','ignore','pipe']});
 let port,ws,id=0, exited=false;
 chrome.on('exit',()=>{exited=true;});
 chrome.stderr.on('data',part=>{const match=String(part).match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/);if(match)port=Number(match[1]);});

@@ -32,6 +32,7 @@ any endpoint; only its presence is checked.
   environment's secret/config store.
 - Organization mode with a provisioned account file, a persistent disk
   database path, demo mode off, and provider `none`.
+- A provenance key file outside the database directory, with its anchor file backed up alongside the database.
 - A public host allowlist entry (`STATIONPULSE_PUBLIC_HOST`) matching the
   TLS proxy's host, with the proxy stripping client-supplied forwarded headers.
 
