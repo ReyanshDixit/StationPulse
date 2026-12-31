@@ -34,10 +34,14 @@ was published, deployed, or submitted.
 
 ## Explicitly unverified
 
-- Hosted-model compatibility (live Ollama verified at `a07647a`,
-  `docs/local-advisory-evidence.json`).
-- Full WCAG audit and native phone hardware (browser contrast/viewport
-  measured at `a07647a`: 16/16 cells, 1,940 probes, min 4.6:1).
+- Live hosted-model inference (mock-provider HTTP harness in
+  `test/code-side-hardening.test.js` proves valid/malformed/oversized/
+  timeout fallback; live hosted remains unverified until a provider key
+  is supplied. Live Ollama verified, `docs/local-advisory-evidence.json`).
+- Full WCAG conformance and native phone hardware (axe-core scan zero
+  violations across role views, `docs/accessibility-evidence.json`;
+  manual screen-reader audit still required. Browser contrast/viewport
+  measured: 16/16 cells, 1,940 probes, min 4.6:1).
 - Physical equipment certification (adapter contract + HIL simulator
   proven in `test/equipment-hil.test.js`; real source denied), phone
   hardware, full WCAG audit.
@@ -53,7 +57,9 @@ was published, deployed, or submitted.
   tenant registry + per-tenant DB separation verified in tests; OIDC
   verified against a local mock IdP in
   `test/oidc-tenancy.test.js`; MFA performed by the IdP, enforced via
-  amr), custody anchoring, equipment certification.
+  amr), real custody anchoring (mock anchor hook in
+  `test/code-side-hardening.test.js`), equipment certification
+  (out of software scope: accredited lab + physical units required).
 - Database-file writer in unkeyed mode; keyed mode (required deployed)
   HMACs verification/audit rows and anchors the audit head externally,
   so forged history fails closed without the key file.

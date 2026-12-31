@@ -359,7 +359,8 @@ function readiness(db) {
   try {
     const audit=auditStatus(db);
     const stationCount=db.prepare('SELECT count(*) n FROM stations WHERE is_simulated=1').get().n;
-    const ready=Boolean(stationCount>0 && audit.total_events>0 && audit.valid);
+    const queryOnly=db.prepare('PRAGMA query_only').get().query_only===1;
+    const ready=Boolean(stationCount>0 && audit.total_events>0 && audit.valid && !queryOnly);
     return {ready,audit_chain:audit};
   } catch {
     return {ready:false,audit_chain:{valid:false,hash_valid:false,semantic_history:{valid:false},reason:'Simulation database unavailable.'}};
