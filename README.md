@@ -39,27 +39,27 @@ Optional hosted models may rank prevalidated causes, but **the model cannot auth
 
 <h2 align="center">Interface Preview</h2>
 
-These iPhone-style and MacBook-style 3D device mockups show fresh Chromium captures of the local synthetic web interface after UI merge `fb0c8c7`. The screens are genuine browser captures placed inside rendered device frames, not standalone native apps, physical-device tests, production footage or real equipment data. The [preview index](docs/DEVICE-PREVIEWS.md) links each underlying raw capture.
+These hand-held iPhone-style and two-hand MacBook-style photographic mockups show fresh Chromium captures of the local synthetic web interface after UI merge `fb0c8c7`. The screens are genuine browser captures composited into original generated device-photo plates, not standalone native apps, physical-device tests, production footage or real equipment data. The [preview index](docs/DEVICE-PREVIEWS.md) links each underlying raw capture.
 
 ### Recovery and Operations
 
-<p align="center"><img width="92%" alt="Station Partner recovery workspace displayed on a rendered laptop" src="docs/assets/device-partner.webp"></p>
+<p align="center"><img width="92%" alt="Station Partner recovery workspace displayed on a hand-held laptop mockup" src="docs/assets/photo-partner.webp"></p>
 
-<p align="center"><img width="92%" alt="Authenticated Operations workspace displayed on a rendered laptop" src="docs/assets/device-organization-ops.webp"></p>
+<p align="center"><img width="92%" alt="Authenticated Operations workspace displayed on a hand-held laptop mockup" src="docs/assets/photo-organization-ops.webp"></p>
 
 ### Allocation and Custody
 
-<p align="center"><img width="92%" alt="Trip-fit battery allocation displayed on a rendered laptop" src="docs/assets/device-battery-allocation.webp"></p>
+<p align="center"><img width="92%" alt="Trip-fit battery allocation displayed on a hand-held laptop mockup" src="docs/assets/photo-battery-allocation.webp"></p>
 
-<p align="center"><img width="420" alt="Battery custody workflow displayed on a rendered phone" src="docs/assets/device-battery-custody.webp"></p>
+<p align="center"><img width="420" alt="Battery custody workflow displayed on a hand-held phone mockup" src="docs/assets/photo-battery-custody.webp"></p>
 
 ### Guided Demo and Local Sign-in
 
-<p align="center"><img width="92%" alt="Fresh guided demo displayed on a rendered laptop" src="docs/assets/device-guided-demo-desktop.webp"></p>
+<p align="center"><img width="92%" alt="Fresh guided demo displayed on a hand-held laptop mockup" src="docs/assets/photo-guided-demo-desktop.webp"></p>
 
 <p align="center">
-  <img width="420" alt="Guided demo displayed on a rendered phone" src="docs/assets/device-guided-demo-mobile.webp">
-  <img width="420" alt="Organization rehearsal sign-in displayed on a rendered phone" src="docs/assets/device-organization-login.webp">
+  <img width="420" alt="Guided demo displayed on a hand-held phone mockup" src="docs/assets/photo-guided-demo-mobile.webp">
+  <img width="420" alt="Organization rehearsal sign-in displayed on a hand-held phone mockup" src="docs/assets/photo-organization-login.webp">
 </p>
 
 <h2 align="center">Key Features</h2>
