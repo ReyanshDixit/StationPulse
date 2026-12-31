@@ -30,6 +30,14 @@ services:
         value: /var/data/stationpulse.db
       - key: STATIONPULSE_PROVENANCE_KEY_FILE
         value: /etc/secrets/provenance.key
+      - key: STATIONPULSE_OIDC_ISSUER
+        sync: false
+      - key: STATIONPULSE_OIDC_CLIENT_ID
+        sync: false
+      - key: STATIONPULSE_OIDC_CLIENT_SECRET
+        sync: false
+      - key: STATIONPULSE_OIDC_MAPPING_FILE
+        value: /etc/secrets/oidc-mapping.json
       - key: STATIONPULSE_AUTH_FILE
         value: /var/data/accounts.json
       - key: STATIONPULSE_PUBLIC_HOST

@@ -101,5 +101,18 @@ export function createOrganizationAuth({file,publicDir=CONFIG.PUBLIC_DIR,now=()=
     report('organization_login_success');
     return {mode:'organization',authenticated:true,user:account.user};
   }
-  return Object.freeze({identify,session,login,logout,verifyPublicRoot:root=>assertOutsidePublicPath(file,root,'Organization account file'),isTechnician:username=>accounts.get(username)?.user.role==='technician',hasAccount:(username,role)=>accounts.has(username)&&(role===undefined||accounts.get(username).user.role===role),snapshot:()=>{prune();return Object.freeze({sessions:store.size(),activeKdf:active,attempts:attempts.length});},attachSessionFile:file=>{sessionDb=new DatabaseSync(file);try{fs.chmodSync(file,0o600);}catch{}sessionDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS sessions (token_digest TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL, expires_at_ms INTEGER NOT NULL);');store.prune(Date.now());},closeSessions:()=>{if(sessionDb){try{sessionDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');}catch{}sessionDb.close();sessionDb=null;}}});
+  function issueSession(req,res,user){
+    const account=accounts.get(user.username);
+    if(!account||account.user.role!==user.role)throw createHttpError(403,'AUTH_NOT_PROVISIONED');
+    prune();
+    const prior=cookieToken(req);
+    if(prior)store.delete(digest(prior));
+    if(store.size()>=AUTH_LIMITS.sessions)throw createHttpError(503,'AUTH_SESSION_CAPACITY');
+    const token=randomBytes(32).toString('hex');
+    store.set(digest(token),{user:account.user,expiresAt:(sessionDb?Date.now():now())+AUTH_LIMITS.sessionTtlMs});
+    setCookie(res,token,AUTH_LIMITS.sessionTtlMs/1000);
+    report('organization_oidc_login_success');
+    return {mode:'organization',authenticated:true,user:account.user};
+  }
+  return Object.freeze({identify,session,login,logout,issueSession,verifyPublicRoot:root=>assertOutsidePublicPath(file,root,'Organization account file'),isTechnician:username=>accounts.get(username)?.user.role==='technician',hasAccount:(username,role)=>accounts.has(username)&&(role===undefined||accounts.get(username).user.role===role),snapshot:()=>{prune();return Object.freeze({sessions:store.size(),activeKdf:active,attempts:attempts.length});},attachSessionFile:file=>{sessionDb=new DatabaseSync(file);try{fs.chmodSync(file,0o600);}catch{}sessionDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS sessions (token_digest TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL, expires_at_ms INTEGER NOT NULL);');store.prune(Date.now());},closeSessions:()=>{if(sessionDb){try{sessionDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');}catch{}sessionDb.close();sessionDb=null;}}});
 }
