@@ -32,7 +32,7 @@ function loadIncidentOrThrow(db, incidentId) {
 export async function runTriageOrchestration(
   db,
   incidentId,
-  { actorRole = 'agent', actorName = 'StationPulse Orchestrator' } = {}
+  { actorRole = 'agent', actorName = 'StationPulse Orchestrator', requestId = null, logger = null } = {}
 ) {
   if (!verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw Object.assign(new Error('Audit integrity or semantic history check failed'),{statusCode:409,code:'AUDIT_CHAIN_INVALID'});
   let incident = loadIncidentOrThrow(db, incidentId);
@@ -69,7 +69,7 @@ export async function runTriageOrchestration(
 
   // 1. Triage stream
   const basis=triageBasis(db,incident);
-  const triage = await runTriageStream(db, incident,{persist:false});
+  const triage = await runTriageStream(db, incident,{persist:false,requestId,logger});
   try { return withTransaction(db,()=>{
   const current=loadIncidentOrThrow(db,incidentId);
   if (JSON.stringify(current)!==JSON.stringify(incident) || triageBasis(db,current)!==basis || !verifyAuditChain(db).valid || !verifyAuditHistory(db).valid) throw streamError('STALE_TRIAGE','Incident evidence, scoped telemetry, bay state, freshness or audit changed during triage.');

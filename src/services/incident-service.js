@@ -587,7 +587,7 @@ export function getIncidentBundle(db, idOrCode, { nowMs = Date.now() } = {}) {
 
 const triageFlights = new WeakMap();
 
-function settleIncidentTriage(db, id) {
+function settleIncidentTriage(db, id, requestId = null) {
   let flights = triageFlights.get(db);
   if (!flights) { flights = new Map(); triageFlights.set(db, flights); }
   if (flights.has(id)) return flights.get(id);
@@ -596,7 +596,7 @@ function settleIncidentTriage(db, id) {
       const current = db.prepare('SELECT state FROM incidents WHERE id=?').get(id);
       if (!current || !['REPORTED','TRIAGING','NEEDS_INFO'].includes(current.state)) return null;
       try {
-        return await runTriageOrchestration(db,id,{actorRole:'agent',actorName:'StationPulse Orchestrator'});
+        return await runTriageOrchestration(db,id,{actorRole:'agent',actorName:'StationPulse Orchestrator',requestId});
       } catch (error) {
         if (!['STALE_TRIAGE','STALE_STREAM'].includes(error?.code)) throw error;
         if (attempt === 2) throw error;
@@ -617,7 +617,7 @@ function reserveReportedBays(db, row, reason) {
   if(!result.ok) throw createHttpError(409,'LOCK_FAILED','Pending incident bay isolation failed');
 }
 
-export async function createIncident(db, payload) {
+export async function createIncident(db, payload, { requestId = null } = {}) {
   assertValid(SCHEMAS.createIncident, payload, 'createIncident');
   assertSyntheticPayload(payload);
   const admission=withTransaction(db,()=>{
@@ -802,7 +802,7 @@ export async function createIncident(db, payload) {
   });
 
   const current=db.prepare('SELECT state FROM incidents WHERE id=?').get(admission.id);
-  const orchestration=(!admission.duplicate||['REPORTED','TRIAGING'].includes(current.state)) ? await settleIncidentTriage(db,admission.id) : null;
+  const orchestration=(!admission.duplicate||['REPORTED','TRIAGING'].includes(current.state)) ? await settleIncidentTriage(db,admission.id,requestId) : null;
   const updated=db.prepare('SELECT * FROM incidents WHERE id=?').get(admission.id);
   return {duplicate:admission.duplicate,incident:hydrateIncident(updated),...(!admission.duplicate?{orchestration}:{})};
 }
