@@ -1550,6 +1550,7 @@ details.log-item summary:hover {
   margin-right: var(--space-1);
 }
 
+.handoff-title { font-size: 1rem; margin: 0; }
 .subhead {
   font-size: var(--text-heading-sm);
   font-weight: 700;

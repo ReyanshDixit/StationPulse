@@ -98,3 +98,37 @@ test('tenant registry isolates hosts and databases', t => {
   assert.equal(beta.prepare("SELECT title FROM incidents WHERE id='inc_seed_1001'").get().title.includes('Alpha'), false);
   alpha.close(); beta.close();
 });
+
+test('oidc session rotation, logout, secure cookie, role spoof rejection', async t => {
+  const { createOrganizationAuth } = await import('../src/server/auth.js');
+  const { CONFIG } = await import('../src/config.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stationpulse-oidc-session-'));
+  const salt = crypto.randomBytes(16);
+  const accountFile = path.join(dir, 'accounts.json');
+  fs.writeFileSync(accountFile, JSON.stringify({ version: 1, accounts: [{
+    username: 'priya.ops', role: 'ops', salt: salt.toString('hex'),
+    password_hash: crypto.scryptSync('correct horse battery staple', salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex'),
+  }] }), { mode: 0o600 });
+  const auth = createOrganizationAuth({ file: accountFile });
+  const previous = { DEPLOYED_MODE: CONFIG.DEPLOYED_MODE, MODE: CONFIG.MODE, PUBLIC_HOST: CONFIG.PUBLIC_HOST,
+    DEPLOYMENT_APPROVED_BY: CONFIG.DEPLOYMENT_APPROVED_BY, DEPLOYMENT_APPROVED_AT: CONFIG.DEPLOYMENT_APPROVED_AT,
+    DEPLOYMENT_APPROVED_FOR: CONFIG.DEPLOYMENT_APPROVED_FOR, PROVENANCE_KEY_FILE: CONFIG.PROVENANCE_KEY_FILE };
+  Object.assign(CONFIG, { DEPLOYED_MODE: true, MODE: 'organization', PUBLIC_HOST: 'pulse.example',
+    DEPLOYMENT_APPROVED_BY: 'tester', DEPLOYMENT_APPROVED_AT: new Date().toISOString(),
+    DEPLOYMENT_APPROVED_FOR: 'pulse.example', PROVENANCE_KEY_FILE: '/etc/secrets/provenance.key' });
+  t.after(() => Object.assign(CONFIG, previous));
+  const makeRes = () => ({ headers: {}, setHeader(k, v) { this.headers[k] = v; }, getHeader(k) { return this.headers[k]; } });
+  const res1 = makeRes();
+  auth.issueSession({ headers: {} }, res1, { username: 'priya.ops', role: 'ops' });
+  assert.match(res1.headers['Set-Cookie'], /Secure/);
+  const token1 = res1.headers['Set-Cookie'].match(/stationpulse_session=([a-f0-9]{64})/)[1];
+  const res2 = makeRes();
+  auth.issueSession({ headers: { cookie: `stationpulse_session=${token1}` } }, res2, { username: 'priya.ops', role: 'ops' });
+  const token2 = res2.headers['Set-Cookie'].match(/stationpulse_session=([a-f0-9]{64})/)[1];
+  assert.notEqual(token1, token2);
+  assert.equal(auth.identify({ headers: { cookie: `stationpulse_session=${token1}` } }), null);
+  assert.equal(auth.identify({ headers: { cookie: `stationpulse_session=${token2}` } }).username, 'priya.ops');
+  assert.throws(() => auth.issueSession({ headers: {} }, makeRes(), { username: 'priya.ops', role: 'driver' }), /Error/);
+  auth.logout({ headers: { cookie: `stationpulse_session=${token2}` } }, makeRes());
+  assert.equal(auth.identify({ headers: { cookie: `stationpulse_session=${token2}` } }), null);
+});
